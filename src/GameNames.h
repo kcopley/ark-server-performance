@@ -1,7 +1,9 @@
 // Looks up ARK's functions and fields by name.
 //
-// AsaApi stops the server when a plugin asks for a name it doesn't have, which can happen after an ARK update.
-// So every name is first looked for in AsaApi's own cache, and a feature that misses one stays off.
+// AsaApi stops the server when a running plugin asks for a name it doesn't have, which can happen after an ARK update.
+// So the names are first looked for in AsaApi's own cache files, and a feature that misses one stays off. Feature::Start
+// then looks each one up for real. If the cache couldn't be read, a missing name shows up there, and AsaApi only skips
+// the plugin.
 #pragma once
 
 #include <string>
@@ -9,12 +11,21 @@
 
 namespace GameNames
 {
-    // Reads AsaApi's cache once and remembers which of these names aren't in it.
-    void Check(const std::vector<std::string>& names);
+    // AsaApi keeps one-bit flags (GetBitField) apart from everything else: functions, fields and global values.
+    // A name in the wrong list counts as missing.
+    struct List
+    {
+        std::vector<std::string> Names, Flags;
+        void Add(const List& more);
+    };
 
-    // The first of these names that is missing, or empty if they are all there.
-    std::string FirstMissing(const std::vector<std::string>& names);
+    // Reads AsaApi's cache once and remembers which of these aren't in it. Logs a warning if it can't be read,
+    // and if this isn't the ARK build the plugin was tested with.
+    void Check(const List& list);
+
     bool IsMissing(const std::string& name);
+    std::string FirstMissing(const List& list); // empty if they are all there
+    void LookUp(const List& list);              // asks AsaApi for every one of them
 
     // Where a field is, counted from the start of its object.
     int FieldOffset(const char* field);

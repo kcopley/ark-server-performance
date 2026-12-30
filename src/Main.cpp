@@ -1,7 +1,6 @@
 // Start-up. Reads config.json, starts each feature that is on in it, and tells them when a tick begins and ends.
 #include "Commands.h"
 #include "Features.h"
-#include "GameNames.h"
 
 const std::vector<Feature*>& AllFeatures()
 {
@@ -13,20 +12,31 @@ const std::vector<Feature*>& AllFeatures()
     return all;
 }
 
+namespace
+{
+    // One feature going wrong doesn't stop the others or the tick. Only its first error is logged, or there'd be one every tick.
+    template <typename Work> void Guard(Feature& feature, Work work)
+    {
+        std::string error;
+        try { work(); return; }
+        catch (const std::exception& caught) { error = caught.what(); }
+        catch (...) { error = "unknown error"; }
+        if (!std::exchange(feature.Threw, true)) Log::GetLog()->error("{} had an error at a tick: {}. Later ones aren't logged", feature.Name, error);
+    }
+}
+
 DECLARE_HOOK(Perf_EngineTick, void, UGameEngine*, float, bool);
 void Hook_Perf_EngineTick(UGameEngine* _this, float delta, bool idle)
 {
-    SetGameThread();
+    SetGameThread(); // OnGameThread() is false for every hook until the first tick gets here
     if (UWorld* world = AsaApi::GetApiUtils().GetWorld())
         for (Feature* feature : AllFeatures())
-            if (feature->Ready)
-                try { feature->BeginTick(world); } catch (...) {}
+            if (feature->Ready) Guard(*feature, [&] { feature->BeginTick(world); });
     const auto start = Clock::now();
     Perf_EngineTick_original(_this, delta, idle);
     const double ms = MsSince(start);
     for (Feature* feature : AllFeatures())
-        if (feature->Ready)
-            try { feature->EndTick(ms); } catch (...) {}
+        if (feature->Ready) Guard(*feature, [&] { feature->EndTick(ms); });
 }
 
 namespace
@@ -36,10 +46,10 @@ namespace
 
     void CheckNames()
     {
-        std::vector<std::string> names = { g_tick_hook.Function, "RCONClientConnection.SendMessage(int,int,FString&)", "FString.FString(char*)" };
-        for (Feature* feature : AllFeatures())
-            for (std::string& name : feature->AllNames()) names.push_back(std::move(name));
-        GameNames::Check(names);
+        GameNames::List list = NamesForCommands();
+        list.Names.push_back(g_tick_hook.Function);
+        for (Feature* feature : AllFeatures()) list.Add(feature->AllNames());
+        GameNames::Check(list);
     }
 
     // Nothing works without the tick hook. The features only change things once it has run.
@@ -65,13 +75,13 @@ extern "C" __declspec(dllexport) void Plugin_Init()
     Log::Get().Init(PROJECT_NAME);
     Config config;
     config.Load();
-    std::vector<std::string> known;
+    std::vector<std::string> names;
     for (Feature* feature : AllFeatures())
     {
         feature->Configure(config);
-        known.push_back(feature->Name);
+        names.push_back(feature->Name);
     }
-    config.WarnAboutUnknown(known);
+    config.WarnAboutUnknown(names);
     CheckNames();
     if (!InstallTickHook())
     {

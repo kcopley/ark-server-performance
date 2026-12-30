@@ -1,5 +1,4 @@
 #include "Feature.h"
-#include "GameNames.h"
 
 #include <atomic>
 
@@ -41,19 +40,27 @@ void ConsoleCommand(const std::string& command)
     UKismetSystemLibrary::ExecuteConsoleCommand(AsaApi::GetApiUtils().GetWorld(), &line, nullptr);
 }
 
+std::string UseANumber(const Limits& limits, const char* unit)
+{
+    char line[80];
+    std::snprintf(line, sizeof(line), "Use a number from %g to %g (%s). ", limits.Least, limits.Most, unit);
+    return line;
+}
+
 void Feature::Configure(const Config& config)
 {
     const ConfigBlock block = config.Block(Name);
     Wanted = !config.Broken() && block.YesNo("Enabled", OnByDefault);
     ReadConfig(block);
-    if (!Wanted && WhyOff.empty()) WhyOff = config.Broken() ? "config.json couldn't be read" : "not enabled in config.json";
+    block.WarnAboutUnknown();
+    if (!Wanted) WhyOff = config.Broken() ? "config.json couldn't be read" : "not enabled in config.json";
 }
 
-std::vector<std::string> Feature::AllNames()
+GameNames::List Feature::AllNames()
 {
-    std::vector<std::string> names = Names();
-    for (const Hook& hook : Hooks()) names.push_back(hook.Function);
-    return names;
+    GameNames::List list = Needs();
+    for (const Hook& hook : Hooks()) list.Names.push_back(hook.Function);
+    return list;
 }
 
 void Feature::Start()
@@ -64,11 +71,13 @@ void Feature::Start()
     std::vector<Hook*> installed; // another feature may have put in some of the same ones already
     try
     {
-        if (const std::string missing = GameNames::FirstMissing(AllNames()); !missing.empty()) WhyOff = missing + " not found, probably an ARK update";
+        const GameNames::List names = AllNames();
+        if (const std::string missing = GameNames::FirstMissing(names); !missing.empty()) WhyOff = missing + " not found, probably an ARK update";
         else if (const std::string other = TakeClaim(Claim); !other.empty()) WhyOff = other + " is already doing this";
         else
         {
             claimed = true;
+            GameNames::LookUp(names);
             WhyOff = Prepare();
             for (Hook& hook : Hooks())
             {
@@ -95,6 +104,9 @@ void Feature::Stop()
 {
     if (!Ready) return;
     SetOn(false);
+    // Some features only put ARK's settings back at the start of a tick, and there won't be another one
+    if (OnGameThread())
+        try { if (UWorld* world = AsaApi::GetApiUtils().GetWorld()) BeginTick(world); } catch (...) {}
     Ready = false;
     for (Hook& hook : Hooks()) RemoveHook(hook);
     SetEnvironmentVariableA(Claim, nullptr);

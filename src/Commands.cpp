@@ -4,7 +4,6 @@
 // arkperf <feature> <number> its main number, until the next restart
 #include "Commands.h"
 #include "Features.h"
-#include "GameNames.h"
 
 #include <algorithm>
 #include <cctype>
@@ -21,34 +20,33 @@ namespace
         return std::string(feature.Name) + ": " + feature.State() + (details.empty() ? "" : ". " + details) + "\n";
     }
 
+    // Returns what's wrong, or empty
     std::string Change(Feature& feature, const std::string& value)
     {
-        if (!feature.Ready) return "";
+        if (!feature.Ready) return ""; // the state says why
         std::string wrong;
-        if (value == "on" || value == "off")
-        {
-            feature.WhyOff.clear();
-            feature.SetOn(value == "on");
-        }
-        else
-        {
-            std::istringstream text(value);
-            double number = 0.0;
-            wrong = text >> number && text.eof() ? feature.SetValue(number) : "Say on, off or a number. ";
-        }
+        std::istringstream text(value);
+        double number = 0.0;
+        if (value == "on" || value == "off") feature.SetOn(value == "on");
+        else if (text >> number && text.eof()) wrong = feature.SetValue(number);
+        else wrong = feature.SetText(value);
+        if (wrong.empty()) feature.WhyOff.clear();
         return wrong;
     }
 
-    std::string Reply(const std::string& feature_name, const std::string& value)
+    std::string Reply(const std::string& command, const std::string& value)
     {
-        std::string out;
+        std::string list;
         for (Feature* feature : AllFeatures())
         {
-            if (feature_name.empty()) out += std::string(feature->Name) + " (" + feature->Command + "): " + feature->State() + "\n";
-            else if (feature_name == feature->Command) return (value.empty() ? "" : Change(*feature, value)) + Describe(*feature);
+            if (command == feature->Command)
+            {
+                const std::string wrong = value.empty() ? "" : Change(*feature, value);
+                return wrong + Describe(*feature);
+            }
+            list += std::string(feature->Name) + " (" + feature->Command + "): " + feature->State() + "\n";
         }
-        if (!feature_name.empty()) out = "No such feature. Usage: arkperf [feature] [on | off | number], and arkperf for the list.\n";
-        return out;
+        return command.empty() ? list : "No such feature. Usage: arkperf [feature] [on | off | number], and arkperf for the list.\n";
     }
 
     void OnRcon(RCONClientConnection* connection, RCONPacket* packet, UWorld*)
@@ -59,18 +57,25 @@ namespace
         std::string command, feature, value;
         words >> command >> feature >> value;
         FString answer(Reply(feature, value).c_str());
-        connection->SendMessageW(packet->Id, 0, &answer);
+        connection->SendMessageW(packet->Id, 0, &answer); // it's called SendMessage, but a Windows header renames it
     }
+}
+
+GameNames::List NamesForCommands()
+{
+    GameNames::List list{ { "RCONClientConnection.SendMessage(int,int,FString&)" } };
+    list.Add({ kNamesForText });
+    return list;
 }
 
 void AddCommands()
 {
-    // SendMessageW uses this one
-    if (!GameNames::FirstMissing({ "RCONClientConnection.SendMessage(int,int,FString&)", "FString.FString(char*)" }).empty())
+    if (const std::string missing = GameNames::FirstMissing(NamesForCommands()); !missing.empty())
     {
-        Log::GetLog()->warn("The {} command is off, ARK's function for the answer wasn't found", kCommand);
+        Log::GetLog()->warn("The {} command is off, {} wasn't found", kCommand, missing);
         return;
     }
+    GameNames::LookUp(NamesForCommands());
     AsaApi::GetCommands().AddRconCommand(kCommand, &OnRcon);
     g_added = true;
 }

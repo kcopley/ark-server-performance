@@ -13,7 +13,7 @@ Feature& BackgroundLoadingFeature(); // features/BackgroundLoading.cpp
 Feature& SpawnZonesFeature();        // features/SpawnZones.cpp
 Feature& BeeHivesFeature();          // features/BeeHives.cpp
 Feature& WideSearchesFeature();      // features/WideSearches.cpp
-Feature& PlayersCheckedFeature();    // features/ArkToggles.cpp
-Feature& SkipIdleUpdatesFeature();   // features/ArkToggles.cpp
+Feature& PlayersCheckedFeature();    // features/PlayersChecked.cpp
+Feature& SkipIdleUpdatesFeature();   // features/SkipIdleUpdates.cpp
 
 const std::vector<Feature*>& AllFeatures();

@@ -2,11 +2,12 @@
 //
 // What ARK does
 //   A map or mod can search for every creature within some distance. Dragontopia's island shield does it once a second
-//   over 6 km, and then goes through all of them in a Blueprint to skip the wild ones. That takes 15 to 29 ms.
+//   over 6 km and then goes through all of them in a Blueprint to skip the wild ones. That takes 15 to 29 ms.
 //
 // What this changes
-//   For the scripts in the list, the search only returns players and tames. The list has the script's class and how wide
-//   the search must be. Dragontopia's is in it. On other maps this does nothing until you add one.
+//   config.json has a list of scripts, each with its class and how wide its search must be. For those, the search only
+//   returns players and tames. Dragontopia's shield is in the list. On other maps this does nothing until you add one.
+//   It only works for scripts that use ARK's ServerOctreeOverlapActorsClass and ask for all pawns.
 //
 // Side effects
 //   None for Dragontopia, whose script never uses the wild ones. If you add a script that does, it stops working right.
@@ -20,12 +21,15 @@
 
 namespace
 {
-    constexpr int kAllPawns = 3, kPlayersAndTames = 13; // EServerOctreeGroup
+    constexpr int kAllPawns = 3, kPlayersAndTames = 13; // EServerOctreeGroup, as numbered in ARK build 27643206
     struct Search { std::string Class; float MinRadius; }; // cm
     const std::vector<Search> kNormalList = { { "DT_DayCycle_C", 300000.f } };
 
+    constexpr float kLeastMeters = 100.f; // a narrow search isn't slow
+    constexpr float kNothing = 1e30f;     // wider than any search
+
     std::vector<Search> g_list;
-    float g_smallest = 0.f; // so that the class is only looked up for wide searches
+    float g_smallest = kNothing; // so that the class is only looked up for wide searches
     long long g_count = 0;
 
     bool IsListed(const UObject* asker, float radius)
@@ -66,14 +70,20 @@ namespace
                 for (const nlohmann::json& entry : *list)
                 {
                     const bool good = entry.is_object() && entry.contains("Class") && entry["Class"].is_string() && entry.contains("MinRadiusMeters") && entry["MinRadiusMeters"].is_number();
-                    if (good) g_list.push_back({ entry["Class"].get<std::string>(), (std::max)(100.f, entry["MinRadiusMeters"].get<float>()) * 100.f });
+                    if (good) g_list.push_back({ entry["Class"].get<std::string>(), (std::max)(kLeastMeters, entry["MinRadiusMeters"].get<float>()) * 100.f });
                     else Log::GetLog()->error("config.json: a script in WideSearches needs a Class in quotes and a number for MinRadiusMeters, skipped");
                 }
-            g_smallest = 1e30f;
+            g_smallest = kNothing;
             for (const Search& search : g_list) g_smallest = (std::min)(g_smallest, search.MinRadius);
         }
-        std::vector<std::string> Names() const override { return kClassNameNames; }
+        GameNames::List Needs() const override
+        {
+            GameNames::List list{ kNamesForClassName };
+            list.Add({ kNamesForText });
+            return list;
+        }
         std::span<Hook> Hooks() override { return g_hooks; }
+        void ResetCounters() override { g_count = 0; }
         std::string Details() const override { return std::to_string(g_list.size()) + " scripts in the list, " + std::to_string(g_count) + " searches changed"; }
     } g_feature;
 }

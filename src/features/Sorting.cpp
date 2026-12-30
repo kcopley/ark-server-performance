@@ -21,7 +21,6 @@
 // This is the SleeperSort plugin (github.com/kcopley/ark-sleeper-sort). Only one of the two can be on.
 
 #include "Features.h"
-#include "GameNames.h"
 
 #include <algorithm>
 #include <array>
@@ -55,14 +54,13 @@ namespace
     static_assert(sizeof(ActorEntry) == 64);
     struct FreeSlot { int Previous, Next; }; // what a free slot holds
 
-    constexpr int kMinActors = 500; // not worth it below this
-    constexpr int kMaxInterval = 60;
+    constexpr Limits kEvery = { 2.0, 60.0 }; // ticks
     constexpr int kNormalInterval = 30;
+    constexpr int kMinActors = 500; // not worth it below this
 
     int g_config_interval = kNormalInterval;
     int g_interval = 1;            // 1 = off
     int g_turn = 0;
-    bool g_ready = false;          // offsets are good
     bool g_in_replication = false; // inside ServerReplicateActors
 
     // Field offsets
@@ -72,20 +70,23 @@ namespace
 
     std::vector<const void*> g_checked_grids; // grids that passed the layout check
     std::unordered_map<const void*, std::vector<unsigned char>> g_was_stasised; // per grid: was this entry in stasis last time
-    std::vector<u32> g_saved_bits, g_visible_bits;
+    std::vector<u32> g_saved_bits, g_shown_bits;
 
     const FChunkedFixedUObjectArray& Objects() { return GetNativeDataPointerField<const FUObjectArray*>("Global.GUObjectArray")->ObjObjects; }
     void Disable(const std::string& why);
 
-    // Actors that have to be sorted this tick (woke up or teleported). Small open-addressed set.
-    constexpr int kMarkedSlots = 8192, kMaxMarked = 3000;
+    // Actors that have to be sorted this tick because they woke up or teleported.
+    // This is a small hash set of our own. It's asked about every hidden actor on every tick, tens of thousands of times,
+    // and std::unordered_set is slower at that. An actor goes in the first free slot from the one SlotOf gives.
+    constexpr int kMarkedBits = 13, kMarkedSlots = 1 << kMarkedBits;
+    constexpr int kMaxMarked = 3000; // well under the number of slots, so that free ones stay easy to find
     std::array<const void*, kMarkedSlots> g_marked;
     int g_marked_count = 0;
     bool g_sort_all = false;         // set is full, sort everything
     bool g_sorted_this_tick = false; // new ones have to wait for the next tick
     std::vector<const void*> g_marked_late;
 
-    std::size_t SlotOf(const void* actor) { return (reinterpret_cast<std::uintptr_t>(actor) >> 4) * 0x9E3779B97F4A7C15ull >> 51; }
+    std::size_t SlotOf(const void* actor) { return (reinterpret_cast<std::uintptr_t>(actor) >> 4) * 0x9E3779B97F4A7C15ull >> (64 - kMarkedBits); }
 
     void MarkForSort(const void* actor)
     {
@@ -115,23 +116,12 @@ namespace
         g_sort_all = false;
     }
 
-    long long g_sort_time = 0, g_ticks = 0, g_sorts = 0, g_total_visible = 0, g_total_actors = 0, g_rebuilds = 0;
+    double g_sort_ms = 0.0;
+    long long g_ticks = 0, g_sorts = 0, g_total_shown = 0, g_total_actors = 0, g_rebuilds = 0;
 
-    long long ReadTimer()
-    {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return now.QuadPart;
-    }
-
-    double ToMs(long long counts)
-    {
-        LARGE_INTEGER per_second;
-        QueryPerformanceFrequency(&per_second);
-        return counts * 1000.0 / per_second.QuadPart;
-    }
-
-    void ResetStats() { g_sort_time = g_ticks = g_sorts = g_total_visible = g_total_actors = g_rebuilds = 0; }
+    // __try is like try/catch in C#, but for bad memory reads, which would otherwise end the server. The compiler doesn't
+    // allow it in a function that has objects to clean up. So the functions below only use plain pointers, and get any
+    // vector they need from outside (scratch).
 
     // Valid if its GUObjectArray slot points back at it
     bool IsValidObject(const void* object, const FChunkedFixedUObjectArray& all)
@@ -202,7 +192,8 @@ namespace
         return nullptr;
     }
 
-    bool SelectEntries(ActorMap& map, u32* shown, unsigned char* was_stasised, const FChunkedFixedUObjectArray& all)
+    // Picks the entries ARK gets to see this tick: awake, due or marked. False if the memory couldn't be read.
+    bool SelectEntries(ActorMap& map, u32* shown_bits, unsigned char* was_stasised, const FChunkedFixedUObjectArray& all)
     {
         __try
         {
@@ -212,7 +203,7 @@ namespace
             for (int w = 0, words = NumWords(map.Num); w < words; ++w)
             {
                 const u32 used = bits[w];
-                u32 show = 0;
+                u32 shown = 0;
                 const int last = (std::min)(32, map.Num - w * 32);
                 for (int b = 0; b < last; ++b)
                 {
@@ -222,20 +213,22 @@ namespace
                     const int i = w * 32 + b;
                     const ActorEntry& entry = entries[i];
                     if (!its_turn && entry.StartX >= 0 && was_stasised[i] && !IsMarked(entry.Actor)) continue;
-                    show |= 1u << b;
+                    shown |= 1u << b;
                     // Stale pointers count as awake so ARK can drop them
                     was_stasised[i] = IsValidObject(entry.Actor, all) && IsStasisedDino(entry.Actor);
                 }
-                shown[w] = show;
-                g_total_visible += __popcnt(show);
+                shown_bits[w] = shown;
+                g_total_shown += __popcnt(shown);
             }
             return true;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
-    // Hides the entries that aren't in g_visible_bits until the end of the scope. ARK can remove entries during the call,
+    // Hides the entries that aren't in g_shown_bits until the end of the scope. ARK can remove entries during the call,
     // but adding any could rehash the map and lose the hidden ones.
+    // The part after ~ runs at the end of the scope, however it ends, like Dispose with "using" in C#. It can't return
+    // anything, so it reports trouble in Broken, which is static to still be there afterwards.
     struct ScopedHiddenEntries
     {
         explicit ScopedHiddenEntries(ActorMap& map) : It(map), Num(map.Num), NumFree(map.NumFree), FirstFree(map.FirstFree)
@@ -243,14 +236,14 @@ namespace
             u32* bits = AllocationBits(map);
             const int words = NumWords(Num);
             std::copy(bits, bits + words, g_saved_bits.begin());
-            std::copy(g_visible_bits.begin(), g_visible_bits.begin() + words, bits);
+            std::copy(g_shown_bits.begin(), g_shown_bits.begin() + words, bits);
         }
         ~ScopedHiddenEntries()
         {
             u32* bits = AllocationBits(It);
             if (It.Num == Num && It.NumFree == NumFree && It.FirstFree == FirstFree)
             {
-                for (int w = 0; w < NumWords(Num); ++w) bits[w] |= g_saved_bits[w] & ~g_visible_bits[w];
+                for (int w = 0; w < NumWords(Num); ++w) bits[w] |= g_saved_bits[w] & ~g_shown_bits[w];
                 return;
             }
             // Entries were removed during the call. Restoring the old bits would bring them back.
@@ -261,7 +254,7 @@ namespace
                 Broken = true;
                 const FChunkedFixedUObjectArray& all = Objects();
                 for (int i = 0; i < (std::min)(Num, It.Num); ++i)
-                    if ((g_saved_bits[i / 32] & ~g_visible_bits[i / 32]) >> (i % 32) & 1u)
+                    if ((g_saved_bits[i / 32] & ~g_shown_bits[i / 32]) >> (i % 32) & 1u)
                         if (IsValidObject(reinterpret_cast<const ActorEntry*>(It.Data)[i].Actor, all)) bits[i / 32] |= 1u << (i % 32);
             }
         }
@@ -275,7 +268,7 @@ namespace
     bool PrepareSort(void* grid)
     {
         g_sorted_this_tick = true;
-        if (g_interval <= 1 || !g_ready) return false;
+        if (g_interval <= 1) return false;
         ActorMap& map = *reinterpret_cast<ActorMap*>(static_cast<char*>(grid) + g_map_offset);
         if (g_sort_all || ReadAt<unsigned char>(grid, g_rebuild_offset) || map.Num < kMinActors)
         {
@@ -297,11 +290,11 @@ namespace
         if (g_saved_bits.size() < words)
         {
             g_saved_bits.resize(words * 2);
-            g_visible_bits.resize(words * 2);
+            g_shown_bits.resize(words * 2);
         }
         std::vector<unsigned char>& was_stasised = g_was_stasised[grid];
         if (was_stasised.size() < static_cast<std::size_t>(map.Num)) was_stasised.resize(static_cast<std::size_t>(map.Num) + 1000, 0);
-        if (!SelectEntries(map, g_visible_bits.data(), was_stasised.data(), Objects()))
+        if (!SelectEntries(map, g_shown_bits.data(), was_stasised.data(), Objects()))
         {
             Disable("access violation reading the actor map");
             return false;
@@ -312,7 +305,7 @@ namespace
     }
 }
 
-DECLARE_HOOK(Grid_PrepareForReplication, void, void*);
+DECLARE_HOOK(Sorting_PrepareForReplication, void, void*);
 
 namespace
 {
@@ -321,14 +314,14 @@ namespace
         bool ready = false;
         try { ready = PrepareSort(grid); }
         catch (...) { Disable("exception in PrepareSort"); }
-        if (!ready) { Grid_PrepareForReplication_original(grid); return; }
+        if (!ready) { Sorting_PrepareForReplication_original(grid); return; }
         ActorMap& map = *reinterpret_cast<ActorMap*>(static_cast<char*>(grid) + g_map_offset);
         auto& rebuild = *reinterpret_cast<unsigned char*>(static_cast<char*>(grid) + g_rebuild_offset);
         const auto* bias = reinterpret_cast<const double*>(static_cast<char*>(grid) + g_bias_offset);
         const double bias_x = bias[0], bias_y = bias[1];
         {
             const ScopedHiddenEntries hidden(map);
-            Grid_PrepareForReplication_original(grid);
+            Sorting_PrepareForReplication_original(grid);
         }
         const bool broken = std::exchange(ScopedHiddenEntries::Broken, false);
         if (broken) Disable("free list is corrupt");
@@ -337,7 +330,7 @@ namespace
         {
             ++g_rebuilds;
             rebuild = 1;
-            Grid_PrepareForReplication_original(grid);
+            Sorting_PrepareForReplication_original(grid);
         }
     }
 
@@ -350,66 +343,65 @@ namespace
     }
 }
 
-DECLARE_HOOK(Graph_ServerReplicateActors, int, void*, float);
-int Hook_Graph_ServerReplicateActors(void* _this, float delta)
+DECLARE_HOOK(Sorting_ServerReplicateActors, int, void*, float);
+int Hook_Sorting_ServerReplicateActors(void* _this, float delta)
 {
     if (g_interval > 1) g_turn = (g_turn + 1) % g_interval;
     ++g_ticks;
     g_in_replication = true;
-    const int sent = Graph_ServerReplicateActors_original(_this, delta);
+    const int sent = Sorting_ServerReplicateActors_original(_this, delta);
     g_in_replication = false;
     try { EndSort(); } catch (...) { Disable("exception in EndSort"); }
     return sent;
 }
 
-void Hook_Grid_PrepareForReplication(void* _this)
+void Hook_Sorting_PrepareForReplication(void* _this)
 {
-    if (!OnGameThread() || !g_in_replication) { Grid_PrepareForReplication_original(_this); return; }
-    const long long start = ReadTimer();
+    if (!OnGameThread() || !g_in_replication) { Sorting_PrepareForReplication_original(_this); return; }
+    const auto start = Clock::now();
     SortGrid(_this);
-    g_sort_time += ReadTimer() - start;
+    g_sort_ms += MsSince(start);
 }
 
-DECLARE_HOOK(Dino_Unstasis, void, APrimalDinoCharacter*);
-void Hook_Dino_Unstasis(APrimalDinoCharacter* _this)
+DECLARE_HOOK(Sorting_Unstasis, void, APrimalDinoCharacter*);
+void Hook_Sorting_Unstasis(APrimalDinoCharacter* _this)
 {
     const bool slept = g_interval > 1 && OnGameThread() && IsStasisedDino(_this); // often called on awake dinos too
-    Dino_Unstasis_original(_this);
+    Sorting_Unstasis_original(_this);
     if (slept) MarkForSort(_this);
 }
 
-DECLARE_HOOK(Actor_TeleportTo, bool, AActor*, const FVector*, const FRotator*, bool, bool);
-bool Hook_Actor_TeleportTo(AActor* _this, const FVector* to, const FRotator* facing, bool test, bool no_check)
+DECLARE_HOOK(Sorting_ActorTeleportTo, bool, AActor*, const FVector*, const FRotator*, bool, bool);
+bool Hook_Sorting_ActorTeleportTo(AActor* _this, const FVector* to, const FRotator* facing, bool test, bool no_check)
 {
     if (!test && OnGameThread()) MarkForSort(_this);
-    return Actor_TeleportTo_original(_this, to, facing, test, no_check);
+    return Sorting_ActorTeleportTo_original(_this, to, facing, test, no_check);
 }
 
-DECLARE_HOOK(Character_TeleportTo, bool, AActor*, const FVector*, const FRotator*, bool, bool);
-bool Hook_Character_TeleportTo(AActor* _this, const FVector* to, const FRotator* facing, bool test, bool no_check)
+DECLARE_HOOK(Sorting_CharacterTeleportTo, bool, AActor*, const FVector*, const FRotator*, bool, bool);
+bool Hook_Sorting_CharacterTeleportTo(AActor* _this, const FVector* to, const FRotator* facing, bool test, bool no_check)
 {
     if (!test && OnGameThread()) MarkForSort(_this);
-    return Character_TeleportTo_original(_this, to, facing, test, no_check);
+    return Sorting_CharacterTeleportTo_original(_this, to, facing, test, no_check);
 }
 
 namespace
 {
     Hook g_hooks[] = {
-        HOOK("APrimalDinoCharacter.Unstasis()", Dino_Unstasis),
-        HOOK("AActor.TeleportTo(UE::Math::TVector<double>&,UE::Math::TRotator<double>&,bool,bool)", Actor_TeleportTo),
-        HOOK("APrimalCharacter.TeleportTo(UE::Math::TVector<double>&,UE::Math::TRotator<double>&,bool,bool)", Character_TeleportTo),
-        HOOK("UReplicationGraphNode_GridSpatialization2D.PrepareForReplication()", Grid_PrepareForReplication),
-        HOOK("UShooterReplicationGraph.ServerReplicateActors(float)", Graph_ServerReplicateActors),
+        HOOK("APrimalDinoCharacter.Unstasis()", Sorting_Unstasis),
+        HOOK("AActor.TeleportTo(UE::Math::TVector<double>&,UE::Math::TRotator<double>&,bool,bool)", Sorting_ActorTeleportTo),
+        HOOK("APrimalCharacter.TeleportTo(UE::Math::TVector<double>&,UE::Math::TRotator<double>&,bool,bool)", Sorting_CharacterTeleportTo),
+        HOOK("UReplicationGraphNode_GridSpatialization2D.PrepareForReplication()", Sorting_PrepareForReplication),
+        HOOK("UShooterReplicationGraph.ServerReplicateActors(float)", Sorting_ServerReplicateActors),
     };
 
     void SetInterval(int every)
     {
-        g_interval = (std::max)(1, every);
+        g_interval = every;
         g_turn = 0;
         g_checked_grids.clear();
         g_was_stasised.clear();
         ClearMarked();
-        ResetStats();
     }
 
     class Sorting : public Feature
@@ -419,19 +411,16 @@ namespace
 
         void ReadConfig(const ConfigBlock& block) override
         {
-            g_config_interval = static_cast<int>(block.Number("SleepingEvery", kNormalInterval, 0, kMaxInterval));
-            if (g_config_interval >= 2) return;
-            Wanted = false; // 0 and 1 are ARK's own way
-            WhyOff = "SleepingEvery is below 2 in config.json";
+            g_config_interval = static_cast<int>(block.Number("SleepingEvery", kNormalInterval, kEvery));
         }
-        std::vector<std::string> Names() const override
+        GameNames::List Needs() const override
         {
-            return { "Global.GUObjectArray", "UObjectBase.InternalIndex", "FUObjectItem.Object",
+            return { { "Global.GUObjectArray", "UObjectBase.InternalIndex", "FUObjectItem.Object",
                      "UReplicationGraphNode_GridSpatialization2D.DynamicSpatializedActors",
                      "UReplicationGraphNode_GridSpatialization2D.bNeedsRebuild",
                      "UReplicationGraphNode_GridSpatialization2D.SpatialBias",
-                     "UReplicationGraphNode_GridSpatialization2D::FCachedDynamicActorInfo.CellInfo",
-                     "UPrimalActor.bStasised", "UPrimalActor.bIsPrimalDino" };
+                     "UReplicationGraphNode_GridSpatialization2D::FCachedDynamicActorInfo.CellInfo" },
+                     { "UPrimalActor.bStasised", "UPrimalActor.bIsPrimalDino" } };
         }
         std::span<Hook> Hooks() override { return g_hooks; }
         std::string Prepare() override
@@ -439,36 +428,39 @@ namespace
             using GameNames::FieldOffset;
             g_index_offset = FieldOffset("UObjectBase.InternalIndex");
             g_object_offset = FieldOffset("FUObjectItem.Object");
-            (void)GetDataAddress("Global.GUObjectArray");
             g_map_offset = FieldOffset("UReplicationGraphNode_GridSpatialization2D.DynamicSpatializedActors");
             g_rebuild_offset = FieldOffset("UReplicationGraphNode_GridSpatialization2D.bNeedsRebuild");
             g_bias_offset = FieldOffset("UReplicationGraphNode_GridSpatialization2D.SpatialBias");
             g_stasised = GameNames::FindFlag("UPrimalActor.bStasised");
             g_is_dino = GameNames::FindFlag("UPrimalActor.bIsPrimalDino");
-            g_ready = g_index_offset > 0 && g_object_offset >= 0 && g_map_offset > 0 && g_rebuild_offset > 0 && g_bias_offset > 0 &&
-                      g_stasised.Offset > 0 && g_is_dino.Offset > 0 &&
-                      FieldOffset("UReplicationGraphNode_GridSpatialization2D::FCachedDynamicActorInfo.CellInfo") == 32;
-            return g_ready ? "" : "unexpected field offsets, probably an ARK update";
+            const bool found = g_index_offset > 0 && g_object_offset >= 0 && g_map_offset > 0 && g_rebuild_offset > 0 && g_bias_offset > 0 &&
+                               g_stasised.Offset > 0 && g_is_dino.Offset > 0 &&
+                               FieldOffset("UReplicationGraphNode_GridSpatialization2D::FCachedDynamicActorInfo.CellInfo") == 32;
+            return found ? "" : "unexpected field offsets, probably an ARK update";
         }
         void SetOn(bool on) override
         {
-            On = on;
+            Feature::SetOn(on);
             SetInterval(on ? g_config_interval : 1);
         }
         std::string SetValue(double ticks) override
         {
-            if (ticks < 2 || ticks > kMaxInterval) return "Say 2 to 60 ticks. ";
-            On = true;
-            WhyOff.clear();
+            if (!kEvery.Allow(ticks)) return UseANumber(kEvery, "ticks");
+            SetOn(true);
             SetInterval(static_cast<int>(ticks));
             return "";
+        }
+        void ResetCounters() override
+        {
+            g_sort_ms = 0.0;
+            g_ticks = g_sorts = g_total_shown = g_total_actors = g_rebuilds = 0;
         }
         std::string Details() const override
         {
             char line[300];
-            if (!g_ticks) return "No data yet, needs a player online";
+            if (!g_ticks) return "Nothing measured yet, it needs a player online";
             std::snprintf(line, sizeof(line), "Every %d ticks, %.2f ms per tick over %lld ticks, %lld of %lld actors sorted per tick, %lld grid rebuilds",
-                          g_interval, ToMs(g_sort_time) / g_ticks, g_ticks, g_sorts ? g_total_visible / g_sorts : 0, g_sorts ? g_total_actors / g_sorts : 0, g_rebuilds);
+                          g_interval, g_sort_ms / g_ticks, g_ticks, g_sorts ? g_total_shown / g_sorts : 0, g_sorts ? g_total_actors / g_sorts : 0, g_rebuilds);
             return line;
         }
     } g_feature;

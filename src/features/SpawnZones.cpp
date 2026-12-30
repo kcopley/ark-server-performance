@@ -8,18 +8,18 @@
 //   It stops after 3 ms and goes on at the zone's next check, without the pause.
 //
 // Side effects
-//   An overfull zone takes a little longer to get back to its limit. The same creatures are removed.
+//   An overfull zone takes a little longer to get back to its limit.
 //
 // ARK functions hooked
 //   ANPCZoneManager::CheckDecreaseNPC        removes the creatures
 //   ANPCZoneManager::GetNumberOfNPCTouching  asked before each one whether the zone is still over its limit
 
 #include "Features.h"
-#include "GameNames.h"
 
 namespace
 {
-    constexpr double kMostMs = 3.0;
+    constexpr double kMostMs = 3.0; // per check
+    constexpr const char* kLastTime = "ANPCZoneManager.LastDecreaseNPCTime";
 
     int g_last_time_offset = -1;
     bool g_removing = false, g_cut_short = false;
@@ -64,13 +64,14 @@ namespace
     public:
         SpawnZones() : Feature("SpawnZones", "zones", "ARK_SPAWN_ZONES_PLUGIN", true) {}
 
-        std::vector<std::string> Names() const override { return { "ANPCZoneManager.LastDecreaseNPCTime" }; }
+        GameNames::List Needs() const override { return { { kLastTime } }; }
         std::span<Hook> Hooks() override { return g_hooks; }
         std::string Prepare() override
         {
-            g_last_time_offset = GameNames::FieldOffset("ANPCZoneManager.LastDecreaseNPCTime");
+            g_last_time_offset = GameNames::FieldOffset(kLastTime);
             return g_last_time_offset > 0 ? "" : "unexpected field offsets, probably an ARK update";
         }
+        void ResetCounters() override { g_times_cut = 0; }
         std::string Details() const override { return "Stopped early " + std::to_string(g_times_cut) + " times"; }
     } g_feature;
 }

@@ -9,7 +9,8 @@
 //   the next two seconds. Once none have waited for a quarter of a second, it goes back to 20 ms.
 //
 // Side effects
-//   After a teleport the creatures farthest from the player can wake up a little later.
+//   After a teleport, creatures can wake up a little later, the farthest most of all.
+//   While this is on, a change to stasis.UnstasisBudgetMs in the console doesn't last.
 //
 // ARK functions hooked
 //   ABasePrimalWorldSettings::Tick    does the waking, and next to nothing else
@@ -21,12 +22,17 @@
 namespace
 {
     constexpr const char* kLimit = "Global.GUnstasisBudgetMs"; // the console variable stasis.UnstasisBudgetMs
+    constexpr Limits kStart = { 5.0, 100.0 };       // ms
+    constexpr Limits kMost = { 0.0, 200.0 };        // ms. 0 is ARK's own
+    constexpr Limits kBelievable = { 5.0, 1000.0 }; // ms, for ARK's own
+    constexpr double kNormalStart = 20.0, kNormalMost = 0.0;
     constexpr double kPatience = 0.5, kClimb = 2.0, kClear = 0.25; // seconds
-    constexpr int kMaxTries = 300;
+    constexpr double kLongestTick = 0.15; // seconds. More is a save or a freeze, and that time isn't spent waiting
+    constexpr int kMaxTries = 300; // ticks
 
-    double g_config_start = 20.0, g_config_most = 0.0;
+    double g_config_start = kNormalStart, g_config_most = kNormalMost;
     float* g_limit = nullptr;
-    float g_arks = 0.f, g_start = 0.f, g_most = 0.f; // ms. g_arks is 0 until it's known
+    float g_arks_limit = 0.f, g_start = 0.f, g_most = 0.f; // ms. g_arks_limit is 0 until it's known
     int g_tries = 0;
     double g_waited = 0.0; // seconds creatures have had to wait
     double g_quiet = 0.0;  // seconds since a tick used the whole limit
@@ -35,7 +41,7 @@ namespace
     void SetLimits(double start)
     {
         g_start = static_cast<float>(start);
-        g_most = (std::max)(g_start, g_config_most > 0.0 ? static_cast<float>(g_config_most) : g_arks);
+        g_most = (std::max)(g_start, g_config_most > 0.0 ? static_cast<float>(g_config_most) : g_arks_limit);
     }
 
     float LimitNow() { return g_start + (g_most - g_start) * static_cast<float>(std::clamp((g_waited - kPatience) / kClimb, 0.0, 1.0)); }
@@ -44,12 +50,13 @@ namespace
     void ReadArksLimit()
     {
         const float limit = *g_limit;
-        if (limit >= 5.f && limit <= 1000.f)
+        if (kBelievable.Allow(limit))
         {
-            g_arks = limit;
+            g_arks_limit = limit;
             SetLimits(g_config_start);
         }
-        else if (++g_tries > kMaxTries) WakingCreaturesFeature().Fail("ARK's own limit is " + std::to_string(limit) + " ms, which can't be right. Probably an ARK update");
+        else if (++g_tries > kMaxTries) WakingCreaturesFeature().Fail("ARK's own limit (stasis.UnstasisBudgetMs) is " + std::to_string(static_cast<int>(limit)) + " ms, and this needs 5 to 1000. "
+                                                                       "Someone may have set it, or an ARK update changed it");
     }
 
     void AfterWaking(double ms, float limit, float tick_seconds)
@@ -57,7 +64,7 @@ namespace
         const bool full = ms >= limit;
         if (full) ++g_full_ticks;
         if (limit > g_start) ++g_raised_ticks;
-        const double seconds = std::clamp(static_cast<double>(tick_seconds), 0.0, 0.15); // a save or a freeze isn't waiting
+        const double seconds = std::clamp(static_cast<double>(tick_seconds), 0.0, kLongestTick);
         g_quiet = full ? 0.0 : g_quiet + seconds; // ARK looks for creatures in batches, so one light tick doesn't mean the queue is empty
         if (full || g_waited > 0.0) g_waited += seconds;
         if (g_quiet >= kClear) g_waited = 0.0;
@@ -67,8 +74,8 @@ namespace
 DECLARE_HOOK(Waking_WorldTick, void, void*, float);
 void Hook_Waking_WorldTick(void* settings, float seconds)
 {
-    if (WakingCreaturesFeature().On && g_arks == 0.f && OnGameThread()) ReadArksLimit();
-    if (!WakingCreaturesFeature().On || g_arks == 0.f || !OnGameThread()) return Waking_WorldTick_original(settings, seconds);
+    if (WakingCreaturesFeature().On && g_arks_limit == 0.f && OnGameThread()) ReadArksLimit();
+    if (!WakingCreaturesFeature().On || g_arks_limit == 0.f || !OnGameThread()) return Waking_WorldTick_original(settings, seconds);
     const float limit = *g_limit = LimitNow();
     const auto start = Clock::now();
     Waking_WorldTick_original(settings, seconds);
@@ -86,10 +93,10 @@ namespace
 
         void ReadConfig(const ConfigBlock& block) override
         {
-            g_config_start = block.Number("StartMs", 20.0, 5.0, 100.0);
-            g_config_most = block.Number("MaxMs", 0.0, 0.0, 200.0);
+            g_config_start = block.Number("StartMs", kNormalStart, kStart);
+            g_config_most = block.Number("MaxMs", kNormalMost, kMost);
         }
-        std::vector<std::string> Names() const override { return { kLimit }; }
+        GameNames::List Needs() const override { return { { kLimit } }; }
         std::span<Hook> Hooks() override { return g_hooks; }
         std::string Prepare() override
         {
@@ -99,27 +106,27 @@ namespace
         void SetOn(bool on) override
         {
             // Only put back if it was ours, or it would undo a change made in the console
-            if (!on && On && g_arks > 0.f) *g_limit = g_arks;
-            On = on;
+            if (!on && On && g_arks_limit > 0.f) *g_limit = g_arks_limit;
+            Feature::SetOn(on);
             g_waited = g_quiet = 0.0;
-            g_full_ticks = g_raised_ticks = 0;
             g_tries = 0;
-            if (g_arks > 0.f) SetLimits(g_config_start);
+            if (g_arks_limit > 0.f) SetLimits(g_config_start);
         }
         std::string SetValue(double ms) override
         {
-            if (ms < 5.0 || ms > 100.0) return "Say 5 to 100 ms. ";
-            if (g_arks == 0.f) return "ARK's own limit isn't known yet. ";
+            if (!kStart.Allow(ms)) return UseANumber(kStart, "ms");
+            if (g_arks_limit == 0.f) return "ARK's own limit isn't known yet, try again in a few seconds. ";
             SetOn(true);
             SetLimits(ms);
             return "";
         }
+        void ResetCounters() override { g_full_ticks = g_raised_ticks = 0; }
         std::string Details() const override
         {
-            if (g_arks == 0.f) return "ARK's own limit isn't known yet";
+            if (g_arks_limit == 0.f) return "ARK's own limit isn't known yet";
             char line[200];
-            std::snprintf(line, sizeof(line), "Now %.0f ms per tick (%.0f to %.0f, ARK's own is %.0f). %lld ticks used all of it, %lld were raised",
-                          *g_limit, g_start, g_most, g_arks, g_full_ticks, g_raised_ticks);
+            std::snprintf(line, sizeof(line), "Now %.0f ms per tick (%.0f to %.0f, ARK's own is %.0f). %lld ticks used all of it, %lld ticks had a raised limit",
+                          *g_limit, g_start, g_most, g_arks_limit, g_full_ticks, g_raised_ticks);
             return line;
         }
     } g_feature;

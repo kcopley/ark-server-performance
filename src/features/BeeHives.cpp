@@ -9,6 +9,7 @@
 //
 // Side effects
 //   In dense forests, wild hives end up closer to where the queen appeared.
+//   If there are 20 parts or more within 40 m but none is suitable, she gets no hive.
 //
 // ARK functions hooked
 //   UVictoryCore::OverlappingActorsTraceBP    the search. Only changed when a bee queen asks
@@ -17,8 +18,9 @@
 
 namespace
 {
-    constexpr float kNear = 4000.f; // cm
-    constexpr int kEnough = 20;
+    constexpr float kNear = 4000.f;      // cm
+    constexpr float kWide = 2.f * kNear; // a search that isn't wider than this isn't worth doing twice
+    constexpr int kEnough = 20;          // tree parts. With this many, as many queens found a place as ARK's way
     long long g_near = 0, g_far = 0;
 
     bool IsBeeQueen(UObject* asker) { return asker && ClassName(asker).starts_with("Bee_Queen_Character_BP"); }
@@ -27,7 +29,7 @@ namespace
 DECLARE_HOOK(Hives_Search, bool, UObject*, TArray<void*>*, void*, float, int, AActor*, FName, bool);
 bool Hook_Hives_Search(UObject* asker, TArray<void*>* found, void* at, float radius, int channel, AActor* ignored, FName name, bool complex)
 {
-    if (BeeHivesFeature().On && radius > 2.f * kNear && OnGameThread() && IsBeeQueen(asker))
+    if (BeeHivesFeature().On && radius > kWide && OnGameThread() && IsBeeQueen(asker))
     {
         const bool any = Hives_Search_original(asker, found, at, kNear, channel, ignored, name, complex);
         if (found->Num() >= kEnough) { ++g_near; return any; }
@@ -45,8 +47,14 @@ namespace
     public:
         BeeHives() : Feature("BeeHives", "hives", "ARK_BEE_HIVES_PLUGIN", true) {}
 
-        std::vector<std::string> Names() const override { return kClassNameNames; }
+        GameNames::List Needs() const override
+        {
+            GameNames::List list{ kNamesForClassName };
+            list.Add({ kNamesForText });
+            return list;
+        }
         std::span<Hook> Hooks() override { return g_hooks; }
+        void ResetCounters() override { g_near = g_far = 0; }
         std::string Details() const override { return std::to_string(g_near) + " searches ended close by, " + std::to_string(g_far) + " needed the wide one"; }
     } g_feature;
 }

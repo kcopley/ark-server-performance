@@ -21,7 +21,8 @@
     <ClCompile Include="src\features\SpawnZones.cpp" />
     <ClCompile Include="src\features\BeeHives.cpp" />
     <ClCompile Include="src\features\WideSearches.cpp" />
-    <ClCompile Include="src\features\ArkToggles.cpp" />
+    <ClCompile Include="src\features\PlayersChecked.cpp" />
+    <ClCompile Include="src\features\SkipIdleUpdates.cpp" />
     <ClInclude Include="src\Config.h" />
     <ClInclude Include="src\Feature.h" />
     <ClInclude Include="src\GameNames.h" />

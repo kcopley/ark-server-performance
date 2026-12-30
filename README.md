@@ -2,21 +2,21 @@
 
 Server plugin for ARK: Survival Ascended that makes ticks shorter and hitches smaller. Needs [AsaApi](https://github.com/ArkServerApi/AsaApi) 2.11 or newer.
 
-It's a set of separate features. Each one can be turned off, and each has its own file in `src/features`.
+It's a set of separate features. Each one can be turned off. Each has its own file in `src/features`, except that SpreadDeleting and SpreadSearch share `SpreadCleanup.cpp`.
 
-This is an early draft and has only been run in parts. See [What isn't tested](#what-isnt-tested) and make a backup before you try it.
+This is an early draft. Its parts were tested in a private plugin, but this build hasn't been run as a whole. See [What isn't tested](#what-isnt-tested) and make a backup before you try it.
 
 <!-- DISCLOSURE: this place is for the owner's own line about Claude Code. -->
 
 ## Example results
 
-Dragontopia, 8 scripted players, Ryzen 7 8745HS:
+Dragontopia, new world without player bases, 8 scripted players, Ryzen 7 8745HS:
 
 | | ARK | With the features that are on by default |
 |---|---|---|
-| Average tick | 62 ms | 26 ms |
+| Average tick | 63 ms | 27 ms |
 
-These were measured with the test plugin this code comes from, not with this build. Most of the gain is from Sorting, and it's larger on maps with more creatures.
+These were measured with the private plugin this code comes from. Most of the gain is from Sorting, and it's larger on maps with more creatures. On a test copy of the Island, ticks were 28% shorter with 8 scripted players. That test had Sorting, CrowdSharing and PlayersChecked on.
 
 ## Features
 
@@ -32,8 +32,8 @@ These were measured with the test plugin this code comes from, not with this bui
 | SpawnZones | on | `zones` | Removes surplus wild creatures in steps |
 | BeeHives | on | `hives` | Bee queens look close by first |
 | WideSearches | on | `searches` | Dragontopia's shield skips wild creatures |
-| PlayersChecked | off | `players` | ARK's own: checks fewer players per tick |
-| SkipIdleUpdates | off | `idle` | ARK's own: idle creatures update less |
+| PlayersChecked | off | `players` | ARK's own number: checks fewer players per tick |
+| SkipIdleUpdates | off | `idle` | ARK's own setting: idle creatures update less |
 
 ## Install
 
@@ -45,18 +45,23 @@ Don't load, unload or replace it while the server is running. It can crash.
 
 ## Settings
 
-The settings are in `config.json`, with one block per feature. Change `Enabled` or a number there and restart.
+The settings are in `config.json`, with one block per feature. Change `Enabled` or a number there and restart. If a block, a line or the whole file is missing, the defaults are used. If the file can't be read, for example because of a missing comma, every feature stays off and the log says so.
 
 RCON commands, which last until the next restart:
 
 - `arkperf` lists the features
 - `arkperf sorting` shows more about one
 - `arkperf sorting off` and `arkperf sorting on`
-- `arkperf waking 30` changes the main number of a feature that has one
+- `arkperf waking 30` changes a feature's main number, the first one listed under it below
+- `arkperf crowds from64` changes `FromMoves`
 
 A feature that is off in `config.json` can't be turned on with a command.
 
 ## What each feature does
+
+If a function or value a feature needs is gone after an ARK update, the feature stays off and the log says so. It can't notice every change inside ARK, so test after an update.
+
+Everything was tested with scripted players only, never with real ones.
 
 ### Sorting
 
@@ -66,40 +71,39 @@ ARK sorts every creature on the map into network squares on every tick. This sor
 
 Side effects:
 
-- **Gameplay:** None seen.
+- **Gameplay:** None known.
 - **Stability:** It reads a list in ARK's memory and checks it first. If the list doesn't look right, it turns itself off.
-- **Other mods and plugins:** If a mod moves a creature that is in stasis, players can see it up to 30 ticks late. Can't be used together with SleeperSort, which does the same.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** Dragontopia 30 ms to 2.7 ms per tick, the Island 10.3 ms to 1.5 ms. Scripted players only.
+- **Other mods and plugins:** If a mod moves a creature that is in stasis, players can see it up to 30 ticks late. SleeperSort does the same, so only one of the two can run. If SleeperSort is loaded first, this stays off.
+- **Tested:** Sorting went from 30 ms to 2.7 ms per tick on Dragontopia, and from 10.3 ms to 1.5 ms on the Island.
 
 ### CrowdSharing
 
-When more than 256 creatures move in a tick, ARK splits the map into squares and moves them on several CPU cores. Most creatures end up in a few squares near players. This splits them by crowd instead, so the cores have more even work.
+When more than 256 creatures move in a tick, ARK splits the map into areas and moves them on several CPU cores. Most creatures end up in a few areas near players. This splits them by crowd instead, so the cores share the work more evenly.
 
 - `DistanceMeters`: Creatures closer together than this are in the same crowd, 40 to 1000. Default: 50.
+- `FromMoves`: Creatures are only moved on several cores when more than this many move in a tick, 32 to 256. ARK's own number is 256. Default: 256.
 
 Side effects:
 
-- **Gameplay:** None seen.
-- **Stability:** More creatures move at the same moment than in ARK's way. Creatures in different crowds are always at least the set distance apart.
-- **Other mods and plugins:** A mod whose creatures touch shared data while they move is more likely to go wrong.
+- **Gameplay:** None known.
+- **Stability:** More creatures move at the same moment than in ARK's way. Creatures in different crowds are always at least the set distance apart. It uses more CPU time in total, about 9 to 17 ms per tick added up over the other cores, so it may help less if several maps share the PC.
+- **Other mods and plugins:** A mod whose creatures use shared data while they move is more likely to go wrong.
 - **After an ARK update:** It only runs when ARK's code for this is exactly the version it was made for, so many updates will turn it off until the plugin is updated.
-- **Tested:** About 4 ms per tick less on both Dragontopia and the Island. Scripted players only.
+- **Tested:** About 4 ms less per tick on both Dragontopia and the Island. A FromMoves of 64 made no difference on Dragontopia.
 
 ### SpreadDeleting
 
-Every few minutes ARK looks for objects that nothing uses any more and deletes them all in one tick. This deletes them over many ticks.
+From time to time ARK looks for objects that nothing uses any more and deletes them all in one tick (garbage collection). This deletes them over many ticks.
 
-- `BudgetMs`: Time per tick for deleting, 0.5 to 50 ms. Default: 3.
-- `BudgetPercentOfTick`: Used instead of BudgetMs when it comes to more, up to 15 ms. 0 to 50. Default: 10.
+- `BudgetMs`: Most time per tick for deleting, 0.5 to 50 ms. Default: 3.
+- `BudgetPercentOfTick`: The same limit as a percentage of a normal tick, 0 to 50. The larger of the two is used. This one never goes above 15 ms. Default: 10.
 
 Side effects:
 
-- **Gameplay:** None seen.
-- **Stability:** Memory is freed over some seconds instead of at once.
+- **Gameplay:** None known.
+- **Stability:** Memory is freed over seconds instead of at once, or over about a minute on a busy server.
 - **Other mods and plugins:** None known.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** Together with SpreadSearch, clean-ups that froze the server for 276 to 343 ms took 72 ms at worst. Scripted players only.
+- **Tested:** With SpreadSearch also on, the slowest tick in a clean-up went from 276-343 ms to about 40-87 ms on Dragontopia. In three hours on the Island it was 102-210 ms and once 396 ms, against 3.8-5.1 s with ARK's way.
 
 ### SpreadSearch
 
@@ -107,11 +111,10 @@ The search for unused objects is the other half of a clean-up. This turns on the
 
 Side effects:
 
-- **Gameplay:** None seen.
-- **Stability:** Unreal calls this setting experimental. An object that is still in use could be deleted, which can crash the server. Turn this off first if you get crashes you didn't have before.
+- **Gameplay:** See Stability.
+- **Stability:** Unreal calls this setting experimental. An object still in use could be deleted. That can crash the server or make things disappear, and the loss could be saved. Keep backups, and turn this off first if you get crashes or things go missing.
 - **Other mods and plugins:** The risk is highest with mods and plugins that keep objects in a way Unreal doesn't know about.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** 44 clean-ups in two long runs without a crash. Without it a clean-up still makes one tick of about 145 ms on Dragontopia, with it 73 to 86 ms. Scripted players only.
+- **Tested:** 44 clean-ups in two long runs on the Island without a crash. On Dragontopia the slowest tick with a clean-up was 141 and 148 ms without it, and 73 and 87 ms with it.
 
 ### WakingCreatures
 
@@ -122,11 +125,10 @@ When a player arrives somewhere, ARK spends up to 100 ms of each tick on waking 
 
 Side effects:
 
-- **Gameplay:** After a teleport, the creatures farthest from the player can wake up a little later. The nearest are always first.
-- **Stability:** None known.
+- **Gameplay:** After a teleport, creatures wake up a little later, the nearest first. Those within 100 m were awake after 0.8-0.9 s instead of 0.7 s.
+- **Stability:** It sets stasis.UnstasisBudgetMs on every tick, so a change to that in the console doesn't last.
 - **Other mods and plugins:** A mod whose creatures are slow to wake makes the limit climb more often.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** About half as many ticks over 100 ms after teleports, no difference in ordinary play. Scripted players only.
+- **Tested:** About half as many ticks over 100 ms after teleports on Dragontopia, no difference in ordinary play.
 
 ### MapPieceRemoval
 
@@ -134,23 +136,21 @@ Large maps unload pieces of themselves as players move. For each piece, Unreal h
 
 Side effects:
 
-- **Gameplay:** None seen.
+- **Gameplay:** None known.
 - **Stability:** None known.
-- **Other mods and plugins:** Something from a mod that Unreal counts as a pawn, but is neither a creature nor a player, isn't told to check for the ground.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** Dragontopia, 85 seconds: ticks over 35 ms went from 285 to about 110. Scripted players only.
+- **Other mods and plugins:** Modded things that move like characters but aren't creatures or players aren't told to check for the ground.
+- **Tested:** Ticks over 35 ms went from 285 to about 110 in 85 seconds on Dragontopia.
 
 ### BackgroundLoading
 
-ARK stops the server while it loads a new piece of the map. This loads the piece in the background, unless a player is within 150 m of it.
+ARK freezes the server while it loads a new piece of the map. This loads the piece in the background, unless a player is within 150 m of it.
 
 Side effects:
 
-- **Gameplay:** A piece can arrive a few ticks later. A creature or vehicle more than 150 m from every player could get there before the ground does.
+- **Gameplay:** A piece can arrive a few ticks later. A creature or vehicle more than 150 m from every player could get there before the ground does. It could fall through the map.
 - **Stability:** None known.
 - **Other mods and plugins:** None known.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** Dragontopia, 75 seconds: ticks over 50 ms went from 7 to 12 down to 1 to 4. There was ground after all of 40 teleports. Scripted players only.
+- **Tested:** Ticks over 50 ms went from 7-12 to 1-4 in 75 seconds on Dragontopia. After 40 teleports the ground was always loaded. Only the ground was checked, because the scripted players can't fall.
 
 ### SpawnZones
 
@@ -161,38 +161,35 @@ Side effects:
 - **Gameplay:** An overfull zone takes a little longer to get back to its limit.
 - **Stability:** None known.
 - **Other mods and plugins:** None known.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** Dragontopia, 75 seconds: about 10 extra-long ticks went down to 0 or 1. Scripted players only.
+- **Tested:** Extra-long ticks from this went from about 10 to 0 or 1 in 75 seconds on Dragontopia.
 
 ### BeeHives
 
-A wild bee queen searches 120 m around her for a place for her hive, which is slow in a dense forest. This searches 40 m first, and 120 m only if that finds too little.
+A wild bee queen searches 120 m around her for a place for her hive, which is slow in a dense forest. This searches 40 m first, and 120 m only if that finds fewer than 20 tree parts.
 
 Side effects:
 
-- **Gameplay:** In dense forests, wild hives end up closer to where the queen appeared.
+- **Gameplay:** In dense forests, wild hives end up closer to where the queen appeared. If none of the parts within 40 m is suitable, she doesn't look farther and gets no hive. In the test as many queens got one as with ARK's way (60% against 54%).
 - **Stability:** None known.
 - **Other mods and plugins:** Also applies to modded queens whose class name starts with Bee_Queen_Character_BP.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** Dragontopia: a search went from 9 ms to 3.7 ms on average. Scripted players only.
+- **Tested:** A search went from about 9 ms to 3.7 ms on average on Dragontopia, and from 35 ms to 21 ms at worst.
 
 ### WideSearches
 
-Some map scripts search for every creature within kilometres and then skip the wild ones. For the scripts in this list, the search only returns players and tames. The one in the list is Dragontopia's island shield. On other maps this does nothing.
+Some map scripts search for every creature within several kilometers and then skip the wild ones. Scripts has a list of them, and for those the search only returns players and tames. The one in the list is Dragontopia's island shield, so on other maps this does nothing until you add one.
 
-- `Scripts`: Class is the exact name of the Blueprint class that searches. MinRadiusMeters is how wide the search must be, 100 or more. Default: Dragontopia.
+- `Scripts`: Class is the exact name of the Blueprint class that searches. MinRadiusMeters is how wide the search must be, 100 or more. It only works for scripts that use ARK's ServerOctreeOverlapActorsClass with all pawns. Default: Dragontopia's shield.
 
 Side effects:
 
 - **Gameplay:** None on Dragontopia. If you add a script that does use wild creatures, it won't find them any more.
 - **Stability:** None known.
-- **Other mods and plugins:** Only add scripts when you know what they do with the result.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** Dragontopia: 15 to 29 ms once a second went down to under 0.5 ms. Other maps and scripts are untested. Scripted players only.
+- **Other mods and plugins:** Only add a script when you know what it does with the result.
+- **Tested:** The shield's check went from 15-29 ms once a second to under 0.5 ms on Dragontopia. No other script has been tried.
 
 ### PlayersChecked
 
-ARK's own number, off by default. Every tick ARK looks around a number of players for creatures and structures to wake up. This looks around only a part of them each tick, in turn.
+ARK's own number, changed. Every tick, ARK checks around a number of players for creatures and structures to wake. This checks only some of the players each tick, in turn.
 
 - `Percent`: Part of the players online that is checked per tick, 1 to 100. Default: 25.
 
@@ -201,20 +198,18 @@ Side effects:
 - **Gameplay:** Creatures and structures near a player can wake up a few ticks later.
 - **Stability:** None known.
 - **Other mods and plugins:** None known.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** No difference on Dragontopia with 8 players. Only useful with many players. Scripted players only.
+- **Tested:** About 0.7 ms less work on the Island with 6 players, too little to see in the tick. It should matter more with many players. Never measured alone on Dragontopia.
 
 ### SkipIdleUpdates
 
-ARK's own setting, off by default (ark.EnableDinoTickOptimizations). Creatures with nothing to do skip some of their updates. ARK already turns it on by itself on some maps, such as Dragontopia.
+ARK's own setting (ark.EnableDinoTickOptimizations). Creatures with nothing to do skip some of their updates. ARK already turns it on by itself on some maps, such as Dragontopia. This also turns ark.DeferredTick.FrequencyTiers off, because many more creatures were falling with both on.
 
 Side effects:
 
-- **Gameplay:** Creatures move less smoothly when many players are on. The setting ark.DeferredTick.FrequencyTiers is turned off with it, because together they made creatures fall through the ground.
+- **Gameplay:** With many players, creatures move in bigger jumps and more of them are falling. With 26 players, 95% of the pauses between two steps were under about 1.9 s instead of 1.25 s, and 39-101 creatures were falling at a time instead of 20-63.
 - **Stability:** None known.
 - **Other mods and plugins:** None known.
-- **After an ARK update:** If something it needs has changed, it stays off and the log says so.
-- **Tested:** No difference on Dragontopia, where ARK already has it on. Scripted players only.
+- **Tested:** On the Island, ticks were 44% shorter with 26 players (141 ms to 78 ms) and about 2 ms shorter with 6. Not compared on Dragontopia, where ARK already has it on.
 
 ## What isn't tested
 

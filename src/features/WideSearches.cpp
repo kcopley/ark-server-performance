@@ -70,6 +70,7 @@ namespace
                 for (const nlohmann::json& entry : *list)
                 {
                     const bool good = entry.is_object() && entry.contains("Class") && entry["Class"].is_string() && entry.contains("MinRadiusMeters") && entry["MinRadiusMeters"].is_number();
+                    if (good && entry["MinRadiusMeters"].get<float>() < kLeastMeters) Log::GetLog()->warn("config.json: MinRadiusMeters in WideSearches is at least {}", kLeastMeters);
                     if (good) g_list.push_back({ entry["Class"].get<std::string>(), (std::max)(kLeastMeters, entry["MinRadiusMeters"].get<float>()) * 100.f });
                     else Log::GetLog()->error("config.json: a script in WideSearches needs a Class in quotes and a number for MinRadiusMeters, skipped");
                 }

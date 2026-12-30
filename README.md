@@ -4,7 +4,7 @@ Server plugin for ARK: Survival Ascended that makes ticks shorter and hitches sm
 
 It's a set of separate features. Each one can be turned off. Each has its own file in `src/features`, except that SpreadDeleting and SpreadSearch share `SpreadCleanup.cpp`.
 
-This is an early draft. Its parts were tested in a private plugin, but this build hasn't been run as a whole. See [What isn't tested](#what-isnt-tested) and make a backup before you try it.
+This is an early draft. It has only been run with scripted players on a test server. See [What isn't tested](#what-isnt-tested) and make a backup before you try it.
 
 <!-- DISCLOSURE: this place is for the owner's own line about Claude Code. -->
 
@@ -14,9 +14,12 @@ Dragontopia, new world without player bases, 8 scripted players, Ryzen 7 8745HS:
 
 | | ARK | With the features that are on by default |
 |---|---|---|
-| Average tick | 63 ms | 27 ms |
+| Average tick | 62 ms | 28 ms |
+| Ticks over 33.3 ms | 99.9% | 9.8% |
+| Ticks over 50 ms | 97% | 0.5% |
+| Ticks over 100 ms | 1.3% | 0.1% |
 
-These were measured with the private plugin this code comes from. Most of the gain is from Sorting, and it's larger on maps with more creatures. On a test copy of the Island, ticks were 28% shorter with 8 scripted players. That test had Sorting, CrowdSharing and PlayersChecked on.
+At 30 ticks per second, a tick has 33.3 ms. Most of the gain is from Sorting, and it's larger on maps with more creatures. On a test copy of the Island, ticks were 28% shorter with 8 scripted players. That test had Sorting, CrowdSharing and PlayersChecked on.
 
 ## Features
 
@@ -25,7 +28,7 @@ These were measured with the private plugin this code comes from. Most of the ga
 | Sorting | on | `sorting` | Sorts creatures in stasis less often |
 | CrowdSharing | on | `crowds` | Moves creatures on more CPU cores |
 | SpreadDeleting | on | `deleting` | Clean-ups delete objects over many ticks |
-| SpreadSearch | on | `search` | Clean-ups search over many ticks |
+| SpreadSearch | on (experimental) | `search` | Clean-ups search over many ticks |
 | WakingCreatures | on | `waking` | Limits the time for waking creatures |
 | MapPieceRemoval | on | `pieces` | Quicker unloading of pieces of the map |
 | BackgroundLoading | on | `loading` | No waiting for pieces of the map far from players |
@@ -38,7 +41,7 @@ These were measured with the private plugin this code comes from. Most of the ga
 ## Install
 
 1. Stop the server.
-2. Copy the `ArkServerPerformance` folder to `ShooterGame\Binaries\Win64\ArkApi\Plugins\`.
+2. Copy the `ArkServerPerformance` folder from the release zip, or from `out` if you built it yourself, to `ShooterGame\Binaries\Win64\ArkApi\Plugins\`.
 3. Start the server. The log lists every feature and whether it's on.
 
 Don't load, unload or replace it while the server is running. It can crash.
@@ -53,7 +56,7 @@ RCON commands, which last until the next restart:
 - `arkperf sorting` shows more about one
 - `arkperf sorting off` and `arkperf sorting on`
 - `arkperf waking 30` changes a feature's main number, the first one listed under it below
-- `arkperf crowds from64` changes `FromMoves`
+- `arkperf crowds from64` changes `FromMoves`, and `arkperf crowds cores4` changes `MaxCores`
 
 A feature that is off in `config.json` can't be turned on with a command.
 
@@ -72,24 +75,25 @@ ARK sorts every creature on the map into network squares on every tick. This sor
 Side effects:
 
 - **Gameplay:** None known.
-- **Stability:** It reads a list in ARK's memory and checks it first. If the list doesn't look right, it turns itself off.
-- **Other mods and plugins:** If a mod moves a creature that is in stasis, players can see it up to 30 ticks late. SleeperSort does the same, so only one of the two can run. If SleeperSort is loaded first, this stays off.
+- **Stability:** While ARK sorts, this hides creatures in a list in ARK's memory, and then puts them back. It checks the list first and turns itself off if it doesn't look right.
+- **Other mods and plugins:** If a mod moves a creature that is in stasis, players can see it up to `SleepingEvery` ticks late. SleeperSort does the same, so only one of the two can run. If SleeperSort is loaded first, this stays off.
 - **Tested:** Sorting went from 30 ms to 2.7 ms per tick on Dragontopia, and from 10.3 ms to 1.5 ms on the Island.
 
 ### CrowdSharing
 
-When more than 256 creatures move in a tick, ARK splits the map into areas and moves them on several CPU cores. Most creatures end up in a few areas near players. This splits them by crowd instead, so the cores share the work more evenly.
+When more than 256 creatures move in a tick, ARK splits the map into areas and moves them on several CPU cores. Most creatures end up in a few areas near players. This splits them by crowd instead, so the cores share the work more evenly. It also starts at 64 creatures, so it helps with fewer players.
 
 - `DistanceMeters`: Creatures closer together than this are in the same crowd, 40 to 1000. Default: 50.
-- `FromMoves`: Creatures are only moved on several cores when more than this many move in a tick, 32 to 256. ARK's own number is 256. Default: 256.
+- `FromMoves`: Creatures are only moved on several cores when more than this many move in a tick, 32 to 256. ARK's own number is 256. Default: 64.
+- `MaxCores`: The most CPU cores this uses at once, up to 64. 0 is no limit. If several maps share the PC, 4 leaves more for the others. Default: 6.
 
 Side effects:
 
 - **Gameplay:** None known.
-- **Stability:** More creatures move at the same moment than in ARK's way. Creatures in different crowds are always at least the set distance apart. It uses more CPU time in total, about 9 to 17 ms per tick added up over the other cores, so it may help less if several maps share the PC.
+- **Stability:** More creatures move at the same moment than in ARK's way. Creatures that move at the same moment are at least the set distance apart, seen from above. It uses more CPU time in total, about 9 to 17 ms per tick added up over the other cores. MaxCores keeps one map from using every core. A FromMoves other than 256 changes that number in ARK's code while the server runs.
 - **Other mods and plugins:** A mod whose creatures use shared data while they move is more likely to go wrong.
 - **After an ARK update:** It only runs when ARK's code for this is exactly the version it was made for, so many updates will turn it off until the plugin is updated.
-- **Tested:** About 4 ms less per tick on both Dragontopia and the Island. A FromMoves of 64 made no difference on Dragontopia.
+- **Tested:** About 4 ms less per tick on both Dragontopia and the Island. How long the main thread spends on moving creatures, on Dragontopia with 4 scripted players: 3.5 ms without this, 3.2 from 256 moves, 2.7 from 128 and 1.8 from 64. With 8 players it was 6.0 ms without this, 4.0 with 4 cores, 3.6 with 6 and 3.1-3.4 without a limit.
 
 ### SpreadDeleting
 
@@ -103,7 +107,7 @@ Side effects:
 - **Gameplay:** None known.
 - **Stability:** Memory is freed over seconds instead of at once, or over about a minute on a busy server.
 - **Other mods and plugins:** None known.
-- **Tested:** With SpreadSearch also on, the slowest tick in a clean-up went from 276-343 ms to about 40-87 ms on Dragontopia. In three hours on the Island it was 102-210 ms and once 396 ms, against 3.8-5.1 s with ARK's way.
+- **Tested:** With SpreadSearch also on, the slowest tick in a clean-up went from 276-343 ms to about 40-87 ms on Dragontopia. In three hours on the Island it was 102-210 ms and once 396 ms, against 3.8-5.1 s with ARK's way. Clean-ups also came every 8 minutes instead of 12 in that run.
 
 ### SpreadSearch
 
@@ -111,7 +115,7 @@ The search for unused objects is the other half of a clean-up. This turns on the
 
 Side effects:
 
-- **Gameplay:** See Stability.
+- **Gameplay:** Things could disappear, see Stability.
 - **Stability:** Unreal calls this setting experimental. An object still in use could be deleted. That can crash the server or make things disappear, and the loss could be saved. Keep backups, and turn this off first if you get crashes or things go missing.
 - **Other mods and plugins:** The risk is highest with mods and plugins that keep objects in a way Unreal doesn't know about.
 - **Tested:** 44 clean-ups in two long runs on the Island without a crash. On Dragontopia the slowest tick with a clean-up was 141 and 148 ms without it, and 73 and 87 ms with it.
@@ -169,7 +173,7 @@ A wild bee queen searches 120 m around her for a place for her hive, which is sl
 
 Side effects:
 
-- **Gameplay:** In dense forests, wild hives end up closer to where the queen appeared. If none of the parts within 40 m is suitable, she doesn't look farther and gets no hive. In the test as many queens got one as with ARK's way (60% against 54%).
+- **Gameplay:** In dense forests, wild hives end up closer to where the queen appeared. If none of the parts within 40 m is suitable, she doesn't look farther. She gets no hive, and ARK removes queens without one. In the test as many queens got one as with ARK's way (60% against 54%).
 - **Stability:** None known.
 - **Other mods and plugins:** Also applies to modded queens whose class name starts with Bee_Queen_Character_BP.
 - **Tested:** A search went from about 9 ms to 3.7 ms on average on Dragontopia, and from 35 ms to 21 ms at worst.
@@ -213,7 +217,6 @@ Side effects:
 
 ## What isn't tested
 
-- This build as a whole
 - Real players
 - Servers that run for days
 - Worlds that have been played on for a long time
@@ -252,6 +255,10 @@ You need Git and Visual Studio 2022 with the "Desktop development with C++" work
    ```
 
 The plugin ends up in `out\ArkServerPerformance`.
+
+## Credit
+
+If this helped your server, I'd love a note or a credit. However, I don't require it at all and I hope it's useful for you either way!
 
 ## License
 

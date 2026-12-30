@@ -116,7 +116,7 @@ namespace
         g_sort_all = false;
     }
 
-    double g_sort_ms = 0.0;
+    double g_sort_ms = 0.0, g_pick_ms = 0.0; // the second is our own part of the first
     long long g_ticks = 0, g_sorts = 0, g_total_shown = 0, g_total_actors = 0, g_rebuilds = 0;
 
     // __try is like try/catch in C#, but for bad memory reads, which would otherwise end the server. The compiler doesn't
@@ -178,7 +178,7 @@ namespace
             int stale = 0;
             for (int i = 0; i < map.Num; ++i)
             {
-                if (!(bits[i / 32] >> (i % 32) & 1u)) continue;
+                if (!(bits[i / 32] >> (i % 32) & 1u)) continue; // entry i isn't in use. There is one bit per entry
                 const ActorEntry& entry = reinterpret_cast<const ActorEntry*>(map.Data)[i];
                 if (!IsValidObject(entry.Actor, all)) ++stale;
                 if (entry.StartX < -1 || entry.StartX > 100000) return "bad cell info";
@@ -199,6 +199,8 @@ namespace
         {
             const u32* bits = AllocationBits(map);
             const auto* entries = reinterpret_cast<const ActorEntry*>(map.Data);
+            const bool any_marked = g_marked_count > 0;
+            const int ahead = 4 * g_interval; // entries. Four turns early is enough for the memory to arrive
             int turn = g_turn;
             for (int w = 0, words = NumWords(map.Num); w < words; ++w)
             {
@@ -212,7 +214,13 @@ namespace
                     if (!(used >> b & 1u)) continue;
                     const int i = w * 32 + b;
                     const ActorEntry& entry = entries[i];
-                    if (!its_turn && entry.StartX >= 0 && was_stasised[i] && !IsMarked(entry.Actor)) continue;
+                    if (its_turn && i + ahead < map.Num) // the CPU starts fetching a later one, so nothing waits for it. A wrong address does nothing
+                    {
+                        const char* later = static_cast<const char*>(entries[i + ahead].Actor);
+                        _mm_prefetch(later + g_index_offset, _MM_HINT_T0);
+                        _mm_prefetch(later + g_stasised.Offset, _MM_HINT_T0);
+                    }
+                    if (!its_turn && entry.StartX >= 0 && was_stasised[i] && !(any_marked && IsMarked(entry.Actor))) continue;
                     shown |= 1u << b;
                     // Stale pointers count as awake so ARK can drop them
                     was_stasised[i] = IsValidObject(entry.Actor, all) && IsStasisedDino(entry.Actor);
@@ -265,6 +273,7 @@ namespace
         static inline bool Broken = false;
     };
 
+    // Before ARK sorts: checks the list once per grid, picks the entries that need it, and hides the rest.
     bool PrepareSort(void* grid)
     {
         g_sorted_this_tick = true;
@@ -312,8 +321,10 @@ namespace
     void SortGrid(void* grid)
     {
         bool ready = false;
+        const auto start = Clock::now();
         try { ready = PrepareSort(grid); }
         catch (...) { Disable("exception in PrepareSort"); }
+        g_pick_ms += MsSince(start);
         if (!ready) { Sorting_PrepareForReplication_original(grid); return; }
         ActorMap& map = *reinterpret_cast<ActorMap*>(static_cast<char*>(grid) + g_map_offset);
         auto& rebuild = *reinterpret_cast<unsigned char*>(static_cast<char*>(grid) + g_rebuild_offset);
@@ -452,15 +463,15 @@ namespace
         }
         void ResetCounters() override
         {
-            g_sort_ms = 0.0;
+            g_sort_ms = g_pick_ms = 0.0;
             g_ticks = g_sorts = g_total_shown = g_total_actors = g_rebuilds = 0;
         }
         std::string Details() const override
         {
             char line[300];
             if (!g_ticks) return "Nothing measured yet, it needs a player online";
-            std::snprintf(line, sizeof(line), "Every %d ticks, %.2f ms per tick over %lld ticks, %lld of %lld actors sorted per tick, %lld grid rebuilds",
-                          g_interval, g_sort_ms / g_ticks, g_ticks, g_sorts ? g_total_shown / g_sorts : 0, g_sorts ? g_total_actors / g_sorts : 0, g_rebuilds);
+            std::snprintf(line, sizeof(line), "Every %d ticks, %.2f ms per tick (%.2f of it ours) over %lld ticks, %lld of %lld actors sorted per tick, %lld grid rebuilds",
+                          g_interval, g_sort_ms / g_ticks, g_pick_ms / g_ticks, g_ticks, g_sorts ? g_total_shown / g_sorts : 0, g_sorts ? g_total_actors / g_sorts : 0, g_rebuilds);
             return line;
         }
     } g_feature;

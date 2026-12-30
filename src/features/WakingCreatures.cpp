@@ -107,6 +107,7 @@ namespace
         {
             // Only put back if it was ours, or it would undo a change made in the console
             if (!on && On && g_arks_limit > 0.f) *g_limit = g_arks_limit;
+            else if (on && !On && g_arks_limit > 0.f && kBelievable.Allow(*g_limit)) g_arks_limit = *g_limit; // someone may have changed it meanwhile
             Feature::SetOn(on);
             g_waited = g_quiet = 0.0;
             g_tries = 0;
@@ -115,7 +116,7 @@ namespace
         std::string SetValue(double ms) override
         {
             if (!kStart.Allow(ms)) return UseANumber(kStart, "ms");
-            if (g_arks_limit == 0.f) return "ARK's own limit isn't known yet, try again in a few seconds. ";
+            if (g_arks_limit == 0.f) return "ARK's own limit isn't known yet. If this is on, try again in a few seconds. If it's off, turn it on first. ";
             SetOn(true);
             SetLimits(ms);
             return "";

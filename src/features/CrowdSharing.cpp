@@ -8,7 +8,7 @@
 // What this changes
 //   The creatures are grouped into crowds instead: any two closer than 50 m are in the same crowd, directly or through
 //   others. Each crowd is one job, and all jobs run in the first round. ARK's own code still does the moving.
-//   FromMoves changes ARK's 256.
+//   It starts from more than 64 moves instead of 256 (FromMoves). MaxCores puts the crowds into that many jobs, so no more cores than that are used at once.
 //
 // Side effects
 //   Uses more CPU time in total, on the other cores.
@@ -33,8 +33,10 @@ namespace
 {
     constexpr Limits kDistance = { 40.0, 1000.0 }; // m
     constexpr Limits kFrom = { 32.0, 256.0 };      // moves
+    constexpr Limits kCores = { 0.0, 64.0 };       // 0 is no limit
     constexpr double kNormalDistance = 50.0;
-    constexpr int kArksFrom = 256;
+    constexpr int kArksFrom = 256, kNormalFrom = 64;
+    constexpr int kNormalCores = 6;
 
     // ARK's own data. A move's number is its place in the list of all moves.
     struct EngineArray { void* Data; int Num, Max; };
@@ -47,8 +49,10 @@ namespace
     constexpr int kMostRefused = 1000;  // after so many, something is wrong and not just rare
 
     double g_config_distance = kNormalDistance, g_distance = kNormalDistance; // m
-    int g_config_from = kArksFrom, g_from_wanted = kArksFrom;
+    int g_config_from = kNormalFrom, g_from_wanted = kNormalFrom;
+    int g_config_cores = kNormalCores, g_cores = kNormalCores;
     int g_from = kArksFrom;            // what is in ARK's code now
+    bool g_from_failed = false;
     void* g_from_at = nullptr;         // where in ARK's code it is
     int g_updated_offset = -1, g_transform_offset = -1;
 
@@ -59,7 +63,7 @@ namespace
     std::vector<Square*> g_lent;       // ARK's squares while they hold our jobs
     std::vector<EngineArray> g_lent_moves; // and what was in them
 
-    long long g_ticks = 0, g_shared_ticks = 0, g_refused = 0, g_job_count = 0;
+    long long g_ticks = 0, g_shared_ticks = 0, g_refused = 0, g_job_count = 0, g_move_count = 0;
     std::string g_refused_why;
 
     bool Refuse(const char* why) { ++g_refused; g_refused_why = why; return false; }
@@ -67,9 +71,14 @@ namespace
     // Changes the 256 in ARK's code. Only while Process isn't running
     void SetFrom(int from)
     {
-        if (!g_from_at || from == g_from) return;
+        if (!g_from_at || from == g_from || g_from_failed) return;
         DWORD old = 0;
-        if (!VirtualProtect(g_from_at, sizeof(from), PAGE_EXECUTE_READWRITE, &old)) return;
+        if (!VirtualProtect(g_from_at, sizeof(from), PAGE_EXECUTE_READWRITE, &old))
+        {
+            g_from_failed = true;
+            Log::GetLog()->error("CrowdSharing: FromMoves stays at {}, Windows didn't allow the change", g_from);
+            return;
+        }
         std::memcpy(g_from_at, &from, sizeof(from));
         VirtualProtect(g_from_at, sizeof(from), old, &old);
         FlushInstructionCache(GetCurrentProcess(), g_from_at, sizeof(from));
@@ -179,16 +188,19 @@ namespace
         for (std::size_t i = 0; i < move_numbers.size(); ++i) crowds[head[i]].push_back(move_numbers[i]);
         g_jobs.clear();
         for (auto& [i, crowd] : crowds) g_jobs.push_back(std::move(crowd));
-        std::sort(g_jobs.begin(), g_jobs.end(), [](const std::vector<int>& a, const std::vector<int>& b) { return a.size() > b.size(); });
-        // Each job borrows one of ARK's squares, so there can't be more. The smallest are added to others in the
-        // smaller half. That's safe, because one job is always run by one thread.
-        while (static_cast<int>(g_jobs.size()) > most)
+        const auto bigger = [](const std::vector<int>& a, const std::vector<int>& b) { return a.size() > b.size(); };
+        std::sort(g_jobs.begin(), g_jobs.end(), bigger);
+        if (g_jobs.size() <= static_cast<std::size_t>(most)) return;
+        // Too many: each crowd left over joins the job that has the least to do. That's safe, because one job is always
+        // run by one thread. It costs little time, because the others have to wait for the biggest crowd anyway.
+        for (std::size_t i = most; i < g_jobs.size(); ++i)
         {
-            const std::vector<int> smallest = std::move(g_jobs.back());
-            g_jobs.pop_back();
-            std::vector<int>& other = g_jobs[most / 2 + g_jobs.size() % (most / 2)];
-            other.insert(other.end(), smallest.begin(), smallest.end());
+            const auto smaller = [](const std::vector<int>& a, const std::vector<int>& b) { return a.size() < b.size(); };
+            std::vector<int>& least = *std::min_element(g_jobs.begin(), g_jobs.begin() + most, smaller);
+            least.insert(least.end(), g_jobs[i].begin(), g_jobs[i].end());
         }
+        g_jobs.resize(most);
+        std::sort(g_jobs.begin(), g_jobs.end(), bigger);
     }
 
     // Works out the jobs. False if something isn't as expected, and then this tick goes ARK's way.
@@ -197,10 +209,12 @@ namespace
         std::vector<int> move_numbers;
         std::vector<FVector> positions; // in the same order
         if (!ReadMoves(round, moves, move_numbers) || !ReadPositions(moves, move_numbers, positions)) return false;
-        MakeJobs(move_numbers, positions, round[1].Num);
+        // Each job borrows one of ARK's squares, so there can't be more jobs than squares
+        MakeJobs(move_numbers, positions, g_cores > 0 ? (std::min)(g_cores, round[1].Num) : round[1].Num);
         g_lent.resize(g_jobs.size());
         g_lent_moves.resize(g_jobs.size());
         g_job_count += static_cast<long long>(g_jobs.size());
+        g_move_count += static_cast<long long>(move_numbers.size());
         return true;
     }
 
@@ -219,7 +233,6 @@ void Hook_Crowd_Process(void* _this, float delta)
 {
     const bool on = CrowdSharingFeature().On;
     if (OnGameThread()) SetFrom(on ? g_from_wanted : kArksFrom);
-    if (on) ++g_ticks;
     g_round = 0;
     g_ours = false;
     g_thread = GetCurrentThreadId();
@@ -278,7 +291,8 @@ namespace
         void ReadConfig(const ConfigBlock& block) override
         {
             g_config_distance = block.Number("DistanceMeters", kNormalDistance, kDistance);
-            g_config_from = static_cast<int>(block.Number("FromMoves", kArksFrom, kFrom));
+            g_config_from = static_cast<int>(block.Number("FromMoves", kNormalFrom, kFrom));
+            g_config_cores = static_cast<int>(block.Number("MaxCores", kNormalCores, kCores));
         }
         GameNames::List Needs() const override { return { { "UMovementComponent.UpdatedComponent", "USceneComponent.ComponentToWorld", "FWeakObjectPtr.Get(bool)" } }; }
         std::span<Hook> Hooks() override { return g_hooks; }
@@ -305,36 +319,50 @@ namespace
             Feature::SetOn(on);
             g_distance = g_config_distance;
             g_from_wanted = g_config_from;
+            g_cores = g_config_cores;
             if (!on && !g_thread) SetFrom(kArksFrom); // in the middle of Process, the next one does it
         }
         std::string SetValue(double meters) override
         {
             if (!kDistance.Allow(meters)) return UseANumber(kDistance, "meters");
-            const int from = g_from_wanted;
-            SetOn(true);
-            g_distance = meters;
-            g_from_wanted = from;
+            Use(meters, g_from_wanted, g_cores);
             return "";
         }
-        // "from64" is FromMoves
+        // "from64" is FromMoves, "cores4" is MaxCores
         std::string SetText(const std::string& text) override
         {
-            int from = 0;
+            int number = 0;
             char rest = 0;
-            if (std::sscanf(text.c_str(), "from%d%c", &from, &rest) != 1) return "Use on, off, a number of meters, or from64 for FromMoves. ";
-            if (!kFrom.Allow(from)) return "Use from32 to from256. ";
-            const double distance = g_distance;
+            if (std::sscanf(text.c_str(), "from%d%c", &number, &rest) == 1)
+            {
+                if (!kFrom.Allow(number)) return "Use from32 to from256. ";
+                Use(g_distance, number, g_cores);
+                return "";
+            }
+            if (std::sscanf(text.c_str(), "cores%d%c", &number, &rest) == 1)
+            {
+                if (!kCores.Allow(number)) return "Use cores1 to cores64, or cores0 for no limit. ";
+                Use(g_distance, g_from_wanted, number);
+                return "";
+            }
+            return "Use on, off, a number of meters, from64 for FromMoves, or cores4 for MaxCores. ";
+        }
+        // On with these, until the next restart
+        void Use(double distance, int from, int cores)
+        {
             SetOn(true);
             g_distance = distance;
             g_from_wanted = from;
-            return "";
+            g_cores = cores;
         }
-        void ResetCounters() override { g_ticks = g_shared_ticks = g_refused = g_job_count = 0; }
+        void BeginTick(UWorld*) override { if (On) ++g_ticks; } // ARK runs Process many times per tick, mostly with nothing to move
+        void ResetCounters() override { g_ticks = g_shared_ticks = g_refused = g_job_count = g_move_count = 0; }
         std::string Details() const override
         {
             char line[400];
-            std::snprintf(line, sizeof(line), "Crowd distance %.0f m, for ticks with more than %d moves. Shared out %lld of %lld ticks, %.1f jobs each",
-                          g_distance, g_from_wanted, g_shared_ticks, g_ticks, g_shared_ticks ? 1.0 * g_job_count / g_shared_ticks : 0.0);
+            std::snprintf(line, sizeof(line), "Crowd distance %.0f m, for ticks with more than %d moves, cores: %s. Shared out %lld times in %lld ticks, %.0f moves in %.1f jobs each",
+                          g_distance, g_from, g_cores ? std::to_string(g_cores).c_str() : "no limit", g_shared_ticks, g_ticks,
+                          g_shared_ticks ? 1.0 * g_move_count / g_shared_ticks : 0.0, g_shared_ticks ? 1.0 * g_job_count / g_shared_ticks : 0.0);
             return line + (g_refused ? ", and used ARK's own way " + std::to_string(g_refused) + " times, last reason: " + g_refused_why : "");
         }
     } g_feature;

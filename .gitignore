@@ -1,0 +1,5 @@
+out/
+extern/
+vcpkg_installed/
+.vs/
+*.user

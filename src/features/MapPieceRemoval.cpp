@@ -1,0 +1,168 @@
+// Map piece removal: don't go through every creature on the map when a piece of it is unloaded.
+//
+// What ARK does
+//   Big maps load and unload pieces of themselves as players move. For every piece it unloads, Unreal goes through all
+//   pawns on the map and has each one check for the ground again, in case it stood on that piece. That includes the
+//   creatures in stasis, and takes 20 to 40 ms with 85,000 of them.
+//
+// What this changes
+//   Unreal is given a kind of pawn to look for that nobody has, so it finds none. At the start of the next tick we tell
+//   the awake creatures and players to check for the ground, once for all pieces. A creature in stasis is told when it wakes up.
+//   A piece that has a pawn of its own is left to Unreal, because that pawn needs more done.
+//
+// Side effects
+//   Creatures check for the ground one tick later than they would have. Nothing moves in between.
+//   A pawn that is neither a creature nor a player (from a mod) isn't told.
+//
+// ARK functions hooked
+//   UWorld::RemoveFromWorld                   to know that a piece is being unloaded
+//   TOptional<FActorIteratorState>::Emplace   the start of a walk through actors. Only the one inside RemoveFromWorld is changed
+//   APrimalDinoCharacter::Unstasis            to tell a creature that wakes up
+
+#include "Features.h"
+#include "GameNames.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <intrin.h>
+#include <utility>
+
+namespace
+{
+    constexpr const char* kRemoveFromWorld = "UWorld.RemoveFromWorld(ULevel*,bool,TOptional<UE::FTimeout>&,FNetLevelVisibilityTransactionId,ULevelStreaming*)";
+    constexpr std::uintptr_t kRemoveFromWorldSize = 0xa00;
+
+    const void* g_piece = nullptr; // the one being unloaded
+    std::uintptr_t g_remove_from_world = 0;
+    bool g_tell_due = false;
+    int g_actors_offset = -1, g_movement_offset = -1;
+    GameNames::Flag g_is_dino, g_is_character, g_stasised, g_check_floor;
+    long long g_quick = 0, g_left = 0, g_walks = 0;
+    double g_walk_ms = 0.0, g_worst_ms = 0.0;
+
+    void TellToCheckFloor(const void* creature)
+    {
+        if (char* const movement = ReadAt<char*>(creature, g_movement_offset))
+            movement[g_check_floor.Offset] = static_cast<char>(movement[g_check_floor.Offset] | g_check_floor.Bit);
+    }
+
+    // The kind of pawn to look for instead, or null to leave it to Unreal
+    UClass* OtherKind(UClass* kind)
+    {
+        if (!MapPieceRemovalFeature().On || !kind) return nullptr;
+        static UClass* const pawn = APawn::StaticClass();
+        static UClass* const nobody = ADefaultPawn::StaticClass();
+        if (kind != pawn || !nobody || !nobody->IsChildOf(pawn)) return nullptr;
+        AActor* const* actors = ReadAt<AActor* const*>(g_piece, g_actors_offset);
+        for (int i = 0, count = ReadAt<int>(g_piece, g_actors_offset + 8); i < count; ++i)
+            if (actors[i] && actors[i]->IsA(pawn)) { ++g_left; return nullptr; }
+        ++g_quick;
+        g_tell_due = true;
+        return nobody;
+    }
+
+    void TellAwakeOnes(UWorld* world)
+    {
+        const auto start = Clock::now();
+        for (const TObjectPtr<ULevel>& level : world->LevelsField())
+        {
+            const ULevel* const piece = level.Get();
+            if (!piece) continue;
+            const char* const* actors = ReadAt<const char* const*>(piece, g_actors_offset);
+            const int count = ReadAt<int>(piece, g_actors_offset + 8);
+            constexpr int kAhead = 24; // most of the time goes to fetching the actors from memory
+            for (int i = 0; i < count; ++i)
+            {
+                if (i + kAhead < count && actors[i + kAhead])
+                {
+                    _mm_prefetch(actors[i + kAhead] + g_is_dino.Offset, _MM_HINT_T0);
+                    _mm_prefetch(actors[i + kAhead] + g_stasised.Offset, _MM_HINT_T0);
+                }
+                const char* const actor = actors[i];
+                if (!actor) continue;
+                const bool dino = g_is_dino.IsSet(actor);
+                if (!dino && !g_is_character.IsSet(actor)) continue;
+                if (dino && g_stasised.IsSet(actor)) continue; // told when it wakes up
+                TellToCheckFloor(actor);
+            }
+        }
+        const double ms = MsSince(start);
+        ++g_walks;
+        g_walk_ms += ms;
+        g_worst_ms = (std::max)(g_worst_ms, ms);
+    }
+}
+
+DECLARE_HOOK(Pieces_RemoveFromWorld, void, UWorld*, ULevel*, bool, void*, std::uint64_t, void*);
+void Hook_Pieces_RemoveFromWorld(UWorld* _this, ULevel* level, bool partly, void* limit, std::uint64_t transaction, void* streaming)
+{
+    if (!OnGameThread()) return Pieces_RemoveFromWorld_original(_this, level, partly, limit, transaction, streaming);
+    const void* const before = std::exchange(g_piece, level);
+    Pieces_RemoveFromWorld_original(_this, level, partly, limit, transaction, streaming);
+    g_piece = before;
+}
+
+DECLARE_HOOK(Pieces_StartWalk, void*, void*, UWorld**, UClass**);
+void* Hook_Pieces_StartWalk(void* _this, UWorld** world, UClass** kind)
+{
+    const std::uintptr_t caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    if (OnGameThread() && g_piece && caller - g_remove_from_world < kRemoveFromWorldSize)
+        if (UClass* other = OtherKind(*kind)) return Pieces_StartWalk_original(_this, world, &other);
+    return Pieces_StartWalk_original(_this, world, kind);
+}
+
+DECLARE_HOOK(Pieces_Unstasis, void, APrimalDinoCharacter*);
+void Hook_Pieces_Unstasis(APrimalDinoCharacter* _this)
+{
+    // Also when this is turned off, because a piece may have gone while the creature slept
+    const bool slept = OnGameThread() && g_stasised.IsSet(_this);
+    Pieces_Unstasis_original(_this);
+    if (slept) TellToCheckFloor(_this);
+}
+
+namespace
+{
+    Hook g_hooks[] = {
+        HOOK("APrimalDinoCharacter.Unstasis()", Pieces_Unstasis),
+        HOOK(kRemoveFromWorld, Pieces_RemoveFromWorld),
+        HOOK("TOptional<FActorIteratorState>.Emplace<UWorld const * &,TSubclassOf<AActor> &>(UWorld*&,TSubclassOf<AActor>&)", Pieces_StartWalk),
+    };
+
+    class MapPieceRemoval : public Feature
+    {
+    public:
+        MapPieceRemoval() : Feature("MapPieceRemoval", "pieces", "ARK_MAP_PIECE_REMOVAL_PLUGIN", true) {}
+
+        std::vector<std::string> Names() const override
+        {
+            return { "ULevel.Actors2", "ACharacter.CharacterMovement", "UPrimalActor.bIsPrimalDino", "UPrimalActor.bIsPrimalCharacter", "UPrimalActor.bStasised",
+                     "UCharacterMovementComponent.bForceNextFloorCheck", "UWorld.Levels", "UObjectBase.ClassPrivate", "UStruct.IsChildOf(UStruct*)" };
+        }
+        std::span<Hook> Hooks() override { return g_hooks; }
+        std::string Prepare() override
+        {
+            g_remove_from_world = reinterpret_cast<std::uintptr_t>(GetAddress(kRemoveFromWorld));
+            g_actors_offset = GameNames::FieldOffset("ULevel.Actors2");
+            g_movement_offset = GameNames::FieldOffset("ACharacter.CharacterMovement");
+            g_is_dino = GameNames::FindFlag("UPrimalActor.bIsPrimalDino");
+            g_is_character = GameNames::FindFlag("UPrimalActor.bIsPrimalCharacter");
+            g_stasised = GameNames::FindFlag("UPrimalActor.bStasised");
+            g_check_floor = GameNames::FindFlag("UCharacterMovementComponent.bForceNextFloorCheck");
+            const bool found = g_remove_from_world && g_actors_offset > 0 && g_movement_offset > 0 && g_is_dino.Offset > 0 && g_is_character.Offset > 0 && g_stasised.Offset > 0 && g_check_floor.Offset > 0;
+            return found ? "" : "unexpected field offsets, probably an ARK update";
+        }
+        // Before anything moves again. Also once after this is turned off, for the pieces that went before
+        void BeginTick(UWorld* world) override
+        {
+            if (std::exchange(g_tell_due, false)) TellAwakeOnes(world);
+        }
+        std::string Details() const override
+        {
+            char line[200];
+            std::snprintf(line, sizeof(line), "%lld pieces, %lld left to Unreal. Telling the awake ones took %.2f ms on average, %.2f at worst", g_quick, g_left, g_walks ? g_walk_ms / g_walks : 0.0, g_worst_ms);
+            return line;
+        }
+    } g_feature;
+}
+
+Feature& MapPieceRemovalFeature() { return g_feature; }

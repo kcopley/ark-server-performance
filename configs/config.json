@@ -68,10 +68,10 @@
         "Enabled": true,
         "StartMs": 20,
         "MaxMs": 0,
-        "What": "When a player arrives somewhere, ARK spends up to 100 ms of each tick on waking the creatures there. This starts at 20 ms and climbs to ARK's limit when creatures have waited for more than half a second.",
+        "What": "When a player arrives somewhere, ARK wakes the creatures there. On most maps it wakes them all in one tick, however long that takes. On Dragontopia it stops after 100 ms and does the rest in the next ticks. This sets a limit of 20 ms on every map, which climbs to ARK's own when creatures have waited for more than half a second.",
         "Settings": {
             "StartMs": "The normal limit, 5 to 100 ms.",
-            "MaxMs": "How far it can climb, up to 200 ms. 0 is ARK's own limit."
+            "MaxMs": "How far it can climb, up to 200 ms. 0 is ARK's own limit, or 100 ms where ARK has none."
         },
         "SideEffects": {
             "Gameplay": "After a teleport, creatures wake up a little later, the nearest first. Those within 100 m were awake after 0.8-0.9 s instead of 0.7 s.",

@@ -1,12 +1,12 @@
 // Waking creatures: less time per tick for waking up stasised creatures.
 //
 // What ARK does
-//   When a player gets near, the creatures there come out of stasis, nearest first. ARK spends up to 100 ms of one tick
-//   on that, so arriving somewhere can make a few very long ticks in a row.
+//   When a player gets near, the creatures there come out of stasis. On most maps ARK wakes them all in one tick, however
+//   long that takes. On Dragontopia it wakes the nearest first and stops after 100 ms, and does the rest in the next ticks.
 //
 // What this changes
-//   The limit starts at 20 ms. If creatures have to wait for more than half a second, it climbs to ARK's own limit over
-//   the next two seconds. Once none have waited for a quarter of a second, it goes back to 20 ms.
+//   Every map gets a limit. It starts at 20 ms. If creatures have to wait for more than half a second, it climbs to ARK's
+//   own limit, or 100 ms where ARK has none, over the next two seconds. Once none have waited for a quarter of a second, it goes back to 20 ms.
 //
 // Side effects
 //   After a teleport, creatures can wake up a little later, the farthest most of all.
@@ -23,16 +23,18 @@ namespace
 {
     constexpr const char* kLimit = "Global.GUnstasisBudgetMs"; // the console variable stasis.UnstasisBudgetMs
     constexpr Limits kStart = { 5.0, 100.0 };       // ms
-    constexpr Limits kMost = { 0.0, 200.0 };        // ms. 0 is ARK's own
+    constexpr Limits kMost = { 0.0, 200.0 };        // ms. 0 is ARK's own, or kMostWithoutArks
+    constexpr float kMostWithoutArks = 100.f;       // ms, where ARK has no limit. It's what ARK uses where it has one
     constexpr Limits kBelievable = { 5.0, 1000.0 }; // ms, for ARK's own
     constexpr double kNormalStart = 20.0, kNormalMost = 0.0;
     constexpr double kPatience = 0.5, kClimb = 2.0, kClear = 0.25; // seconds
     constexpr double kLongestTick = 0.15; // seconds. More is a save or a freeze, and that time isn't spent waiting
-    constexpr int kMaxTries = 300; // ticks
+    constexpr int kMaxTries = 300; // ticks. Still 0 after so many means that ARK has no limit on this map
 
     double g_config_start = kNormalStart, g_config_most = kNormalMost;
     float* g_limit = nullptr;
-    float g_arks_limit = 0.f, g_start = 0.f, g_most = 0.f; // ms. g_arks_limit is 0 until it's known
+    bool g_known = false; // whether ARK's own limit has been read
+    float g_arks_limit = 0.f, g_start = 0.f, g_most = 0.f; // ms. 0 for g_arks_limit is no limit
     int g_tries = 0;
     double g_waited = 0.0; // seconds creatures have had to wait
     double g_quiet = 0.0;  // seconds since a tick used the whole limit
@@ -41,21 +43,23 @@ namespace
     void SetLimits(double start)
     {
         g_start = static_cast<float>(start);
-        g_most = (std::max)(g_start, g_config_most > 0.0 ? static_cast<float>(g_config_most) : g_arks_limit);
+        g_most = (std::max)(g_start, g_config_most > 0.0 ? static_cast<float>(g_config_most) : g_arks_limit > 0.f ? g_arks_limit : kMostWithoutArks);
     }
 
     float LimitNow() { return g_start + (g_most - g_start) * static_cast<float>(std::clamp((g_waited - kPatience) / kClimb, 0.0, 1.0)); }
 
-    // ARK sets its own limit after the plugins load. Until then it is 0, which means no limit
+    // ARK sets its own limit after the plugins load, and only on some maps. 0 means no limit
     void ReadArksLimit()
     {
         const float limit = *g_limit;
-        if (kBelievable.Allow(limit))
+        ++g_tries;
+        if (kBelievable.Allow(limit) || (limit == 0.f && g_tries > kMaxTries))
         {
+            g_known = true;
             g_arks_limit = limit;
             SetLimits(g_config_start);
         }
-        else if (++g_tries > kMaxTries) WakingCreaturesFeature().Fail("ARK's own limit (stasis.UnstasisBudgetMs) is " + std::to_string(static_cast<int>(limit)) + " ms, and this needs 5 to 1000. "
+        else if (g_tries > kMaxTries) WakingCreaturesFeature().Fail("ARK's own limit (stasis.UnstasisBudgetMs) is " + std::to_string(static_cast<int>(limit)) + " ms, and this needs 0 or 5 to 1000. "
                                                                        "Someone may have set it, or an ARK update changed it");
     }
 
@@ -74,8 +78,8 @@ namespace
 DECLARE_HOOK(Waking_WorldTick, void, void*, float);
 void Hook_Waking_WorldTick(void* settings, float seconds)
 {
-    if (WakingCreaturesFeature().On && g_arks_limit == 0.f && OnGameThread()) ReadArksLimit();
-    if (!WakingCreaturesFeature().On || g_arks_limit == 0.f || !OnGameThread()) return Waking_WorldTick_original(settings, seconds);
+    if (WakingCreaturesFeature().On && !g_known && OnGameThread()) ReadArksLimit();
+    if (!WakingCreaturesFeature().On || !g_known || !OnGameThread()) return Waking_WorldTick_original(settings, seconds);
     const float limit = *g_limit = LimitNow();
     const auto start = Clock::now();
     Waking_WorldTick_original(settings, seconds);
@@ -106,17 +110,17 @@ namespace
         void SetOn(bool on) override
         {
             // Only put back if it was ours, or it would undo a change made in the console
-            if (!on && On && g_arks_limit > 0.f) *g_limit = g_arks_limit;
-            else if (on && !On && g_arks_limit > 0.f && kBelievable.Allow(*g_limit)) g_arks_limit = *g_limit; // someone may have changed it meanwhile
+            if (!on && On && g_known) *g_limit = g_arks_limit;
+            else if (on && !On && g_known && (*g_limit == 0.f || kBelievable.Allow(*g_limit))) g_arks_limit = *g_limit; // someone may have changed it meanwhile
             Feature::SetOn(on);
             g_waited = g_quiet = 0.0;
             g_tries = 0;
-            if (g_arks_limit > 0.f) SetLimits(g_config_start);
+            if (g_known) SetLimits(g_config_start);
         }
         std::string SetValue(double ms) override
         {
             if (!kStart.Allow(ms)) return UseANumber(kStart, "ms");
-            if (g_arks_limit == 0.f) return "ARK's own limit isn't known yet. If this is on, try again in a few seconds. If it's off, turn it on first. ";
+            if (!g_known) return "ARK's own limit isn't known yet. If this is on, try again in a few seconds. If it's off, turn it on first. ";
             SetOn(true);
             SetLimits(ms);
             return "";
@@ -124,10 +128,10 @@ namespace
         void ResetCounters() override { g_full_ticks = g_raised_ticks = 0; }
         std::string Details() const override
         {
-            if (g_arks_limit == 0.f) return "ARK's own limit isn't known yet";
+            if (!g_known) return "ARK's own limit isn't known yet";
             char line[200];
-            std::snprintf(line, sizeof(line), "Now %.0f ms per tick (%.0f to %.0f, ARK's own is %.0f). %lld ticks used all of it, %lld ticks had a raised limit",
-                          *g_limit, g_start, g_most, g_arks_limit, g_full_ticks, g_raised_ticks);
+            std::snprintf(line, sizeof(line), "Now %.0f ms per tick (%.0f to %.0f, ARK's own is %s). %lld ticks used all of it, %lld ticks had a raised limit",
+                          *g_limit, g_start, g_most, g_arks_limit > 0.f ? std::to_string(static_cast<int>(g_arks_limit)).c_str() : "no limit", g_full_ticks, g_raised_ticks);
             return line;
         }
     } g_feature;

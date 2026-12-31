@@ -122,10 +122,10 @@ Side effects:
 
 ### WakingCreatures
 
-When a player arrives somewhere, ARK spends up to 100 ms of each tick on waking the creatures there. This starts at 20 ms and climbs to ARK's limit when creatures have waited for more than half a second.
+When a player arrives somewhere, ARK wakes the creatures there. On most maps it wakes them all in one tick, however long that takes. On Dragontopia it stops after 100 ms and does the rest in the next ticks. This sets a limit of 20 ms on every map, which climbs to ARK's own when creatures have waited for more than half a second.
 
 - `StartMs`: The normal limit, 5 to 100 ms. Default: 20.
-- `MaxMs`: How far it can climb, up to 200 ms. 0 is ARK's own limit. Default: 0.
+- `MaxMs`: How far it can climb, up to 200 ms. 0 is ARK's own limit, or 100 ms where ARK has none. Default: 0.
 
 Side effects:
 

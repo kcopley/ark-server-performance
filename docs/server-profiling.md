@@ -162,7 +162,7 @@ The shield belongs to the map. Bee queens are in the base game, but I only measu
 
 **Timing.** I wrote a small profiling plugin for [AsaApi](https://github.com/ArkServerApi/AsaApi). It hooks functions by name, from AsaApi's list of the server's functions, and reads `QueryPerformanceCounter` before and after each call. When one timed function runs inside another, its time is taken off the outer one so nothing is counted twice. It only counts the game thread. Actor and component updates are timed at `FActorTickFunction::ExecuteTick` and `FActorComponentTickFunction::ExecuteTick`, and added up by class.
 
-A tick is the length of the engine's tick function, without the wait for the next one. On Dragontopia that means about 4,600 timed calls per tick, which I estimate adds 0.5 ms to each tick, with or without the plugin.
+A tick is the length of the engine's tick function, without the wait for the next one. On Dragontopia that means about 4,600 timed calls per tick, which I estimate adds 0.5 ms to each tick, with or without the plugin. Just a ballpark, but it's universally used so the gains still reflect.
 
 **Load.** I don't have a server full of people to test on, so I scripted some. They gather, craft, build, fight, ride, breed, tame and die in a fixed order, each in its own place. Except in the Island teleport test, each one also has one of Unreal's simulated clients, so the server has to do the work of sending to it.
 
@@ -174,4 +174,4 @@ Some of the findings are weaker than the main tables. The garbage collection num
 
 **What this can't show.** I haven't tested with real players, a full server, large bases on Dragontopia, a server that runs for days, or other hardware.
 
-**Repeating it.** You don't need the plugin for the largest cost: profile `PrepareForReplication` on Dragontopia with a few players connected. If you want to compare both ways, the plugin has a switch for each change, `arkperf <feature> off` and `on` over RCON while the server runs, and `arkperf sorting` shows how long the sorting takes. I haven't published the profiling plugin.
+**Repeating it.** Profile `PrepareForReplication` on Dragontopia with a few players connected. If you want to compare both ways, the plugin has a switch for each change, `arkperf <feature> off` and `on` over RCON while the server runs, and `arkperf sorting` shows how long the sorting takes. I haven't published the profiling plugin, however, but I'm happy to provide it upon request.

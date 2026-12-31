@@ -23,6 +23,9 @@ namespace GameNames
     // and if this isn't the ARK build the plugin was tested with.
     void Check(const List& list);
 
+    // Why a feature that depends on numbers from the tested ARK build can't run on this one, or empty if it's that build.
+    std::string WhyNotTested();
+
     bool IsMissing(const std::string& name);
     std::string FirstMissing(const List& list); // empty if they are all there
     void LookUp(const List& list);              // asks AsaApi for every one of them

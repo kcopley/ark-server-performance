@@ -140,6 +140,7 @@ namespace
         std::span<Hook> Hooks() override { return g_hooks; }
         std::string Prepare() override
         {
+            if (const std::string why = GameNames::WhyNotTested(); !why.empty()) return why; // for the size of RemoveFromWorld
             g_remove_from_world = reinterpret_cast<std::uintptr_t>(GetAddress(kRemoveFromWorld));
             g_actors_offset = GameNames::FieldOffset("ULevel.Actors2");
             g_movement_offset = GameNames::FieldOffset("ACharacter.CharacterMovement");

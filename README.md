@@ -12,7 +12,7 @@ Disclosure: I do use Claude Code in my development.
 
 Dragontopia, new world without player bases, 8 scripted players, Ryzen 7 8745HS:
 
-| | ARK | With the features that are on by default |
+| | ARK | With the features that are on by default, and SpreadSearch |
 |---|---|---|
 | Average tick | 62 ms | 28 ms |
 | Ticks over 33.3 ms | 99.9% | 9.8% |
@@ -30,7 +30,7 @@ How this was measured, and which ARK functions take the time: [docs/server-profi
 | Sorting | on | `sorting` | Sorts creatures in stasis less often |
 | CrowdSharing | on | `crowds` | Moves creatures on more CPU cores |
 | SpreadDeleting | on | `deleting` | Clean-ups delete objects over many ticks |
-| SpreadSearch | on (experimental) | `search` | Clean-ups search over many ticks |
+| SpreadSearch | off (experimental) | `search` | Clean-ups search over many ticks |
 | WakingCreatures | on | `waking` | Limits the time for waking creatures |
 | MapPieceRemoval | on | `pieces` | Quicker unloading of pieces of the map |
 | BackgroundLoading | on | `loading` | No waiting for pieces of the map far from players |
@@ -48,6 +48,8 @@ How this was measured, and which ARK functions take the time: [docs/server-profi
 
 Don't load, unload or replace it while the server is running. It can crash.
 
+To update from 0.1, stop the server and copy the new files over the old ones. If you keep your own `config.json`, set `Enabled` under `SpreadSearch` to false. It was on by default in 0.1.
+
 ## Settings
 
 The settings are in `config.json`, with one block per feature. Change `Enabled` or a number there and restart. If a block, a line or the whole file is missing, the defaults are used. If the file can't be read, for example because of a missing comma, every feature stays off and the log says so.
@@ -64,7 +66,7 @@ A feature that is off in `config.json` can't be turned on with a command.
 
 ## What each feature does
 
-If a function or value a feature needs is gone after an ARK update, the feature stays off and the log says so. It can't notice every change inside ARK, so test after an update.
+If a function or value a feature needs is gone after an ARK update, the feature stays off and the log says so. MapPieceRemoval, BackgroundLoading and WideSearches only run on the ARK build they were made for, so every ARK update turns them off until the plugin is updated. It can't notice every change inside ARK, so test after an update.
 
 ### Sorting
 
@@ -159,7 +161,7 @@ Side effects:
 
 ### SpawnZones
 
-A spawn zone with too many wild creatures removes up to 15 of them in one tick. This gives all zones together 3 ms per tick, and a zone that isn't done goes on at its next check. If zones stay too full for more than 10 seconds, it climbs to 10 ms.
+A spawn zone with too many wild creatures removes up to 15 of them in one tick. This gives all zones together 3 ms per tick for removing, and a zone that isn't done goes on at its next check. If zones stay too full for more than 10 seconds, it climbs to 10 ms.
 
 Side effects:
 
@@ -225,7 +227,7 @@ Side effects:
 
 ## Problems
 
-If something goes wrong, turn the features off one at a time with `arkperf`, starting with `search`. If you find the one that causes it, please open an issue with your map, player count and ARK build.
+If something goes wrong, turn the features off one at a time with `arkperf`, starting with `search` if you turned it on. If you find the one that causes it, please open an issue with your map, player count and ARK build.
 
 If the server doesn't stay up long enough for that, set `Enabled` to false in `config.json`.
 

@@ -5,7 +5,7 @@
 //   Then it pauses before the next round.
 //
 // What this changes
-//   All zones together get 3 ms per tick. A zone that isn't done goes on at its next check, without the pause.
+//   All zones together get 3 ms per tick for removing. A zone that isn't done goes on at its next check, without the pause.
 //   If zones are still being stopped early after 10 seconds, the 3 ms climbs to 10 ms over the next 20.
 //
 // Side effects
@@ -18,6 +18,7 @@
 #include "Features.h"
 
 #include <algorithm>
+#include <utility>
 #include <cstdio>
 
 namespace
@@ -30,6 +31,7 @@ namespace
 
     int g_last_time_offset = -1, g_limit_offset = -1;
     bool g_removing = false, g_cut_short = false;
+    bool g_counted = false; // this zone was over its limit at the first count
     Clock::time_point g_start, g_behind_since, g_last_cut;
     bool g_behind = false;    // zones have been stopped early again and again since g_behind_since
     double g_spent_ms = 0.0;  // in this tick
@@ -48,12 +50,11 @@ void Hook_Zones_CheckDecrease(void* zone)
     if (!SpawnZonesFeature().On || !OnGameThread()) return Zones_CheckDecrease_original(zone);
     double& last_time = *reinterpret_cast<double*>(static_cast<char*>(zone) + g_last_time_offset);
     const double before = last_time;
-    g_cut_short = false;
-    g_start = Clock::now();
+    g_cut_short = g_counted = false;
     g_removing = true;
     Zones_CheckDecrease_original(zone);
     g_removing = false;
-    g_spent_ms += MsSince(g_start);
+    if (g_counted) g_spent_ms += MsSince(g_start);
     if (!g_cut_short) return;
     ++g_times_cut;
     g_last_cut = Clock::now();
@@ -66,8 +67,11 @@ DECLARE_HOOK(Zones_CountCreatures, int, void*);
 int Hook_Zones_CountCreatures(void* zone)
 {
     const int count = Zones_CountCreatures_original(zone);
-    if (count <= 0 || !OnGameThread() || !g_removing || g_spent_ms + MsSince(g_start) < LimitNow()) return count;
+    if (count <= 0 || !OnGameThread() || !g_removing) return count;
     if (count <= ReadAt<int>(zone, g_limit_offset)) return count; // it's done, ARK stops by itself
+    // The time starts after the first count, so a slow count can't use it all up and leave nothing for removing
+    if (!std::exchange(g_counted, true)) g_start = Clock::now();
+    if (g_spent_ms + MsSince(g_start) < LimitNow()) return count;
     g_cut_short = true;
     return -1; // under any limit, so ARK stops
 }
@@ -101,7 +105,7 @@ namespace
         std::string Details() const override
         {
             char line[120];
-            std::snprintf(line, sizeof(line), "At most %.1f ms per tick now. Stopped early %lld times", LimitNow(), g_times_cut);
+            std::snprintf(line, sizeof(line), "At most %.1f ms per tick for removing now. Stopped early %lld times", LimitNow(), g_times_cut);
             return line;
         }
     } g_feature;

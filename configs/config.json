@@ -57,7 +57,7 @@
         }
     },
     "SpreadSearch": {
-        "Enabled": true,
+        "Enabled": false,
         "What": "The search for unused objects is the other half of a clean-up. This turns on the Unreal setting that spreads it over many ticks (gc.AllowIncrementalReachability).",
         "SideEffects": {
             "Gameplay": "Things could disappear, see Stability.",
@@ -104,7 +104,7 @@
     },
     "SpawnZones": {
         "Enabled": true,
-        "What": "A spawn zone with too many wild creatures removes up to 15 of them in one tick. This gives all zones together 3 ms per tick, and a zone that isn't done goes on at its next check. If zones stay too full for more than 10 seconds, it climbs to 10 ms.",
+        "What": "A spawn zone with too many wild creatures removes up to 15 of them in one tick. This gives all zones together 3 ms per tick for removing, and a zone that isn't done goes on at its next check. If zones stay too full for more than 10 seconds, it climbs to 10 ms.",
         "SideEffects": {
             "Gameplay": "An overfull zone takes a little longer to get back to its limit.",
             "Stability": "None known.",

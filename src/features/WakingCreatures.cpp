@@ -116,8 +116,8 @@ namespace
         }
         void SetOn(bool on) override
         {
-            // Only put back if it was ours, or it would undo a change made in the console
-            if (!on && On && g_known) *g_limit = g_written = g_arks_limit;
+            // Only put back if it's still ours, or it would undo a change made in the console
+            if (!on && On && g_known && *g_limit == g_written) *g_limit = g_written = g_arks_limit;
             else if (on && !On && g_known && (*g_limit == 0.f || kBelievable.Allow(*g_limit))) g_arks_limit = *g_limit; // someone may have changed it meanwhile
             Feature::SetOn(on);
             g_waited = g_quiet = 0.0;

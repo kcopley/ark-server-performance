@@ -35,8 +35,12 @@ namespace
     bool IsListed(const UObject* asker, float radius)
     {
         if (!asker || radius < g_smallest) return false;
-        const std::string name = ClassName(asker);
-        return std::any_of(g_list.begin(), g_list.end(), [&](const Search& search) { return radius >= search.MinRadius && name == search.Class; });
+        try
+        {
+            const std::string name = ClassName(asker);
+            return std::any_of(g_list.begin(), g_list.end(), [&](const Search& search) { return radius >= search.MinRadius && name == search.Class; });
+        }
+        catch (...) { return false; } // an exception that leaves a hook ends the server
     }
 }
 
@@ -84,6 +88,7 @@ namespace
             return list;
         }
         std::span<Hook> Hooks() override { return g_hooks; }
+        std::string Prepare() override { return GameNames::WhyNotTested(); } // ARK's group numbers have no names to look up
         void ResetCounters() override { g_count = 0; }
         std::string Details() const override { return std::to_string(g_list.size()) + " scripts in the list, " + std::to_string(g_count) + " searches changed"; }
     } g_feature;

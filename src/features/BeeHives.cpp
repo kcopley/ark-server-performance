@@ -23,7 +23,11 @@ namespace
     constexpr int kEnough = 20;          // tree parts. With this many, as many queens found a place as ARK's way
     long long g_near = 0, g_far = 0;
 
-    bool IsBeeQueen(UObject* asker) { return asker && ClassName(asker).starts_with("Bee_Queen_Character_BP"); }
+    bool IsBeeQueen(UObject* asker)
+    {
+        try { return asker && ClassName(asker).starts_with("Bee_Queen_Character_BP"); }
+        catch (...) { return false; } // an exception that leaves a hook ends the server
+    }
 }
 
 DECLARE_HOOK(Hives_Search, bool, UObject*, TArray<void*>*, void*, float, int, AActor*, FName, bool);

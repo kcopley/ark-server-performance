@@ -165,7 +165,7 @@ namespace
     class SpreadSearch : public Feature
     {
     public:
-        SpreadSearch() : Feature("SpreadSearch", "search", "ARK_SPREAD_SEARCH_PLUGIN", true) {}
+        SpreadSearch() : Feature("SpreadSearch", "search", "ARK_SPREAD_SEARCH_PLUGIN", false) {}
 
         GameNames::List Needs() const override
         {

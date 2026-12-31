@@ -14,6 +14,7 @@ namespace
     constexpr std::size_t kLongestName = 400;
 
     std::unordered_set<std::string> g_missing;
+    std::string g_hash; // of the server's exe, or empty if AsaApi's cache doesn't say
 
     // Removes the names found in one of AsaApi's cache files. Each record is a length, the name and a value.
     // False if the file can't be read.
@@ -40,7 +41,8 @@ namespace
 
     void WarnIfOtherBuild(const nlohmann::json& key)
     {
-        if (key.is_object() && key.value("executable_hash", std::string(kTestedHash)) != kTestedHash)
+        g_hash = key.is_object() ? key.value("executable_hash", std::string()) : "";
+        if (!g_hash.empty() && g_hash != kTestedHash)
             Log::GetLog()->warn("This was tested with ARK build {}, and the server runs another one. "
                                 "The plugin can't notice every change inside ARK, so test before you rely on it", kTestedBuild);
     }
@@ -75,10 +77,19 @@ namespace GameNames
     void Check(const List& list)
     {
         g_missing.clear();
+        g_hash.clear();
         bool read = false;
         try { read = ReadCache(list); }
         catch (const std::exception&) {}
         if (!read) Log::GetLog()->warn("Could not read AsaApi's cache, so names that are missing after an ARK update can't be found beforehand. If one is, AsaApi skips this plugin");
+    }
+
+    std::string WhyNotTested()
+    {
+        if (g_hash == kTestedHash) return "";
+        const std::string build = kTestedBuild;
+        return g_hash.empty() ? "it only works on ARK build " + build + ", and which one this is couldn't be read from AsaApi's cache"
+                              : "it only works on ARK build " + build + ", so it needs a plugin update";
     }
 
     bool IsMissing(const std::string& name) { return g_missing.contains(name); }

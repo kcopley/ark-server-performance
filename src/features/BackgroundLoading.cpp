@@ -80,7 +80,10 @@ bool Hook_Loading_RequestLevel(void* streaming, void* world, bool allow_loading,
 {
     if (!BackgroundLoadingFeature().On || wait != kAlwaysWait || !OnGameThread()) return Loading_RequestLevel_original(streaming, world, allow_loading, wait);
     const long long unknown_before = g_unknown;
-    if (PlayerNear(streaming, static_cast<UWorld*>(world)))
+    bool near_player = true;
+    try { near_player = PlayerNear(streaming, static_cast<UWorld*>(world)); }
+    catch (...) { ++g_unknown; } // an exception that leaves a hook ends the server
+    if (near_player)
     {
         if (g_unknown == unknown_before) ++g_near;
         return Loading_RequestLevel_original(streaming, world, allow_loading, wait);
@@ -90,7 +93,8 @@ bool Hook_Loading_RequestLevel(void* streaming, void* world, bool allow_loading,
     g_asking = true;
     const bool asked = Loading_RequestLevel_original(streaming, world, allow_loading, kWaitIfAlwaysLoaded);
     g_asking = false;
-    if (g_request > 0) g_loading.push_back({ GetWeakReference(static_cast<UObject*>(streaming)), g_request, Clock::now() });
+    try { if (g_request > 0) g_loading.push_back({ GetWeakReference(static_cast<UObject*>(streaming)), g_request, Clock::now() }); }
+    catch (...) {}
     return asked;
 }
 
@@ -125,6 +129,7 @@ namespace
         std::span<Hook> Hooks() override { return g_hooks; }
         std::string Prepare() override
         {
+            if (const std::string why = GameNames::WhyNotTested(); !why.empty()) return why;
             g_class_offset = GameNames::FieldOffset("UObjectBase.ClassPrivate");
             g_cell_offset = GameNames::FieldOffset("UWorldPartitionLevelStreamingDynamic.StreamingCell");
             g_data_offset = GameNames::FieldOffset("UWorldPartitionRuntimeCell.RuntimeCellData");

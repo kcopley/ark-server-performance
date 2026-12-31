@@ -1,4 +1,4 @@
-// Crowd sharing: move creatures on every CPU core, one crowd per core.
+// Crowd sharing: move creatures on more CPU cores, split by crowd.
 //
 // What ARK does
 //   When more than 256 creatures move in a tick, it splits the area they're in into 16 to 625 squares and moves the
@@ -7,7 +7,7 @@
 //
 // What this changes
 //   The creatures are grouped into crowds instead: any two closer than 50 m are in the same crowd, directly or through
-//   others. Each crowd is one job, and all jobs run in the first round. ARK's own code still does the moving.
+//   others. Each crowd is one job, unless there are more than MaxCores. All jobs run in the first round. ARK's own code still does the moving.
 //   It starts from more than 64 moves instead of 256 (FromMoves). MaxCores puts the crowds into that many jobs, so no more cores than that are used at once.
 //
 // Side effects
@@ -292,7 +292,7 @@ namespace
         {
             g_config_distance = block.Number("DistanceMeters", kNormalDistance, kDistance);
             g_config_from = static_cast<int>(block.Number("FromMoves", kNormalFrom, kFrom));
-            g_config_cores = static_cast<int>(block.Number("MaxCores", kNormalCores, kCores));
+            g_config_cores = static_cast<int>(std::ceil(block.Number("MaxCores", kNormalCores, kCores)));
         }
         GameNames::List Needs() const override { return { { "UMovementComponent.UpdatedComponent", "USceneComponent.ComponentToWorld", "FWeakObjectPtr.Get(bool)" } }; }
         std::span<Hook> Hooks() override { return g_hooks; }
@@ -361,7 +361,7 @@ namespace
         {
             char line[400];
             std::snprintf(line, sizeof(line), "Crowd distance %.0f m, for ticks with more than %d moves, cores: %s. Shared out %lld times in %lld ticks, %.0f moves in %.1f jobs each",
-                          g_distance, g_from, g_cores ? std::to_string(g_cores).c_str() : "no limit", g_shared_ticks, g_ticks,
+                          g_distance, On && !g_from_failed ? g_from_wanted : g_from, g_cores ? std::to_string(g_cores).c_str() : "no limit", g_shared_ticks, g_ticks,
                           g_shared_ticks ? 1.0 * g_move_count / g_shared_ticks : 0.0, g_shared_ticks ? 1.0 * g_job_count / g_shared_ticks : 0.0);
             return line + (g_refused ? ", and used ARK's own way " + std::to_string(g_refused) + " times, last reason: " + g_refused_why : "");
         }

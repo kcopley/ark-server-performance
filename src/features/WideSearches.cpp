@@ -2,7 +2,7 @@
 //
 // What ARK does
 //   A map or mod can search for every creature within some distance. Dragontopia's island shield does it once a second
-//   over 6 km and then goes through all of them in a Blueprint to skip the wild ones. That takes 15 to 29 ms.
+//   over 6 km and then goes through all of them in a Blueprint to skip the wild ones. That takes 15 to 35 ms.
 //
 // What this changes
 //   config.json has a list of scripts, each with its class and how wide its search must be. For those, the search only

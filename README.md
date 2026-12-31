@@ -19,7 +19,9 @@ Dragontopia, new world without player bases, 8 scripted players, Ryzen 7 8745HS:
 | Ticks over 50 ms | 97% | 0.5% |
 | Ticks over 100 ms | 1.3% | 0.1% |
 
-At 30 ticks per second, a tick has 33.3 ms. Most of the gain is from Sorting, and it's larger on maps with more creatures. On a test copy of the Island, ticks were 28% shorter with 8 scripted players. That test had Sorting, CrowdSharing and PlayersChecked on.
+At 30 ticks per second, a tick has 33.3 ms. Most of the gain is from Sorting, and it's larger on maps with more creatures. On a test copy of a played-in Island world, the average tick went from 45 to 33 ms and ticks over 33.3 ms from 99.9% to 37%. No clean-up ran during that test.
+
+How this was measured, and which ARK functions take the time: [docs/server-profiling.md](docs/server-profiling.md).
 
 ## Features
 
@@ -64,8 +66,6 @@ A feature that is off in `config.json` can't be turned on with a command.
 
 If a function or value a feature needs is gone after an ARK update, the feature stays off and the log says so. It can't notice every change inside ARK, so test after an update.
 
-Everything was tested with scripted players only, never with real ones.
-
 ### Sorting
 
 ARK sorts every creature on the map into network squares on every tick. This sorts the ones in stasis every 30 ticks instead. Awake creatures are still sorted every tick, and one that wakes up or teleports is sorted right away.
@@ -90,10 +90,10 @@ When more than 256 creatures move in a tick, ARK splits the map into areas and m
 Side effects:
 
 - **Gameplay:** None known.
-- **Stability:** More creatures move at the same moment than in ARK's way. Creatures that move at the same moment are at least the set distance apart, seen from above. It uses more CPU time in total, about 9 to 17 ms per tick added up over the other cores. MaxCores keeps one map from using every core. A FromMoves other than 256 changes that number in ARK's code while the server runs.
+- **Stability:** More creatures move at the same moment than in ARK's way. Creatures that move at the same moment are at least the set distance apart, seen from above. It uses more CPU time in total, about 9 to 17 ms per tick added up over the other cores when it had no limit. A FromMoves other than 256 changes that number in ARK's code while the server runs.
 - **Other mods and plugins:** A mod whose creatures use shared data while they move is more likely to go wrong.
 - **After an ARK update:** It only runs when ARK's code for this is exactly the version it was made for, so many updates will turn it off until the plugin is updated.
-- **Tested:** About 4 ms less per tick on both Dragontopia and the Island. How long the main thread spends on moving creatures, on Dragontopia with 4 scripted players: 3.5 ms without this, 3.2 from 256 moves, 2.7 from 128 and 1.8 from 64. With 8 players it was 6.0 ms without this, 4.0 with 4 cores, 3.6 with 6 and 3.1-3.4 without a limit.
+- **Tested:** How long the main thread spends on moving creatures, on Dragontopia with 4 scripted players: 3.5 ms without this, 3.2 from 256 moves, 2.7 from 128 and 1.8 from 64. With 8 players it was 6.0 ms without this, 4.0 with 4 cores, 3.6 with 6 and 3.1-3.4 without a limit. FromMoves was 64 in that test.
 
 ### SpreadDeleting
 
@@ -107,7 +107,7 @@ Side effects:
 - **Gameplay:** None known.
 - **Stability:** Memory is freed over seconds instead of at once, or over about a minute on a busy server.
 - **Other mods and plugins:** None known.
-- **Tested:** With SpreadSearch also on, the slowest tick in a clean-up went from 276-343 ms to about 40-87 ms on Dragontopia. In three hours on the Island it was 102-210 ms and once 396 ms, against 3.8-5.1 s with ARK's way. Clean-ups also came every 8 minutes instead of 12 in that run.
+- **Tested:** With SpreadSearch also on, the slowest tick in a clean-up went from about 190-410 ms to 40-87 ms on Dragontopia. In three hours on the Island it was 102-210 ms and once 396 ms, against 3.8-5.1 s with ARK's way. Clean-ups also came every 8 minutes instead of 12 in that run.
 
 ### SpreadSearch
 
@@ -122,17 +122,17 @@ Side effects:
 
 ### WakingCreatures
 
-When a player arrives somewhere, ARK wakes the creatures there. On most maps it wakes them all in one tick, however long that takes. On Dragontopia it stops after 100 ms and does the rest in the next ticks. This sets a limit of 20 ms on every map, which climbs to ARK's own when creatures have waited for more than half a second.
+When a player arrives somewhere, ARK wakes the creatures there. On the Island it wakes them all in one tick, however long that takes. On Dragontopia it stops after 100 ms and does the rest in the next ticks. This sets a limit of 20 ms on every map, which climbs to 100 ms when creatures have waited for more than half a second.
 
 - `StartMs`: The normal limit, 5 to 100 ms. Default: 20.
 - `MaxMs`: How far it can climb, up to 200 ms. 0 is ARK's own limit, or 100 ms where ARK has none. Default: 0.
 
 Side effects:
 
-- **Gameplay:** After a teleport, creatures wake up a little later, the nearest first. Those within 100 m were awake after 0.8-0.9 s instead of 0.7 s.
-- **Stability:** It sets stasis.UnstasisBudgetMs on every tick, so a change to that in the console doesn't last.
+- **Gameplay:** After a teleport, creatures wake up a little later, the nearest first. On Dragontopia half of those within 100 m were awake after 0.8-0.9 s instead of 0.7 s, and 90% after 1.0-2.7 s instead of about 1 s. That was before it could climb.
+- **Stability:** It sets stasis.UnstasisBudgetMs on every tick, so a change to that in the console only changes how far it can climb.
 - **Other mods and plugins:** A mod whose creatures are slow to wake makes the limit climb more often.
-- **Tested:** About half as many ticks over 100 ms after teleports on Dragontopia, no difference in ordinary play.
+- **Tested:** About half as many ticks over 100 ms after teleports on Dragontopia, no difference in ordinary play. In a short test with teleports on the Island, the longest ticks were 84 and 94 ms, against 294 and 634 ms with ARK's way.
 
 ### MapPieceRemoval
 
@@ -143,7 +143,7 @@ Side effects:
 - **Gameplay:** None known.
 - **Stability:** None known.
 - **Other mods and plugins:** Modded things that move like characters but aren't creatures or players aren't told to check for the ground.
-- **Tested:** Ticks over 35 ms went from 285 to about 110 in 85 seconds on Dragontopia.
+- **Tested:** With Sorting on, ticks over 35 ms went from 11% to about 4% on Dragontopia.
 
 ### BackgroundLoading
 
@@ -154,7 +154,7 @@ Side effects:
 - **Gameplay:** A piece can arrive a few ticks later. A creature or vehicle more than 150 m from every player could get there before the ground does. It could fall through the map.
 - **Stability:** None known.
 - **Other mods and plugins:** None known.
-- **Tested:** Ticks over 50 ms went from 7-12 to 1-4 in 75 seconds on Dragontopia. After 40 teleports the ground was always loaded. Only the ground was checked, because the scripted players can't fall.
+- **Tested:** With Sorting on, ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. After 40 teleports the ground was always loaded. Only the ground was checked, because the scripted players can't fall.
 
 ### SpawnZones
 
@@ -165,7 +165,7 @@ Side effects:
 - **Gameplay:** An overfull zone takes a little longer to get back to its limit.
 - **Stability:** None known.
 - **Other mods and plugins:** None known.
-- **Tested:** Extra-long ticks from this went from about 10 to 0 or 1 in 75 seconds on Dragontopia.
+- **Tested:** Ticks over 35 ms in which this took more than 5 ms went from 0.4% to none on Dragontopia.
 
 ### BeeHives
 
@@ -189,7 +189,7 @@ Side effects:
 - **Gameplay:** None on Dragontopia. If you add a script that does use wild creatures, it won't find them any more.
 - **Stability:** None known.
 - **Other mods and plugins:** Only add a script when you know what it does with the result.
-- **Tested:** The shield's check went from 15-29 ms once a second to under 0.5 ms on Dragontopia. No other script has been tried.
+- **Tested:** The shield's check went from 15-35 ms once a second to under 0.5 ms on Dragontopia. No other script has been tried.
 
 ### PlayersChecked
 

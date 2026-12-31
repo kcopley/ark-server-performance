@@ -1,7 +1,7 @@
 // Waking creatures: less time per tick for waking up stasised creatures.
 //
 // What ARK does
-//   When a player gets near, the creatures there come out of stasis. On most maps ARK wakes them all in one tick, however
+//   When a player gets near, the creatures there come out of stasis. On the Island ARK wakes them all in one tick, however
 //   long that takes. On Dragontopia it wakes the nearest first and stops after 100 ms, and does the rest in the next ticks.
 //
 // What this changes
@@ -10,7 +10,7 @@
 //
 // Side effects
 //   After a teleport, creatures can wake up a little later, the farthest most of all.
-//   While this is on, a change to stasis.UnstasisBudgetMs in the console doesn't last.
+//   While this is on, a change to stasis.UnstasisBudgetMs in the console only changes how far the limit can climb.
 //
 // ARK functions hooked
 //   ABasePrimalWorldSettings::Tick    does the waking, and next to nothing else
@@ -34,6 +34,7 @@ namespace
     double g_config_start = kNormalStart, g_config_most = kNormalMost;
     float* g_limit = nullptr;
     bool g_known = false; // whether ARK's own limit has been read
+    float g_written = -1.f; // what we last set
     float g_arks_limit = 0.f, g_start = 0.f, g_most = 0.f; // ms. 0 for g_arks_limit is no limit
     int g_tries = 0;
     double g_waited = 0.0; // seconds creatures have had to wait
@@ -56,7 +57,7 @@ namespace
         if (kBelievable.Allow(limit) || (limit == 0.f && g_tries > kMaxTries))
         {
             g_known = true;
-            g_arks_limit = limit;
+            g_arks_limit = g_written = limit;
             SetLimits(g_config_start);
         }
         else if (g_tries > kMaxTries) WakingCreaturesFeature().Fail("ARK's own limit (stasis.UnstasisBudgetMs) is " + std::to_string(static_cast<int>(limit)) + " ms, and this needs 0 or 5 to 1000. "
@@ -80,7 +81,13 @@ void Hook_Waking_WorldTick(void* settings, float seconds)
 {
     if (WakingCreaturesFeature().On && !g_known && OnGameThread()) ReadArksLimit();
     if (!WakingCreaturesFeature().On || !g_known || !OnGameThread()) return Waking_WorldTick_original(settings, seconds);
-    const float limit = *g_limit = LimitNow();
+    // Changed by ARK, a mod or the console since the last tick: keep it, to put back later
+    if (*g_limit != g_written && (*g_limit == 0.f || kBelievable.Allow(*g_limit)))
+    {
+        g_arks_limit = *g_limit;
+        SetLimits(g_start);
+    }
+    const float limit = *g_limit = g_written = LimitNow();
     const auto start = Clock::now();
     Waking_WorldTick_original(settings, seconds);
     AfterWaking(MsSince(start), limit, seconds);
@@ -110,7 +117,7 @@ namespace
         void SetOn(bool on) override
         {
             // Only put back if it was ours, or it would undo a change made in the console
-            if (!on && On && g_known) *g_limit = g_arks_limit;
+            if (!on && On && g_known) *g_limit = g_written = g_arks_limit;
             else if (on && !On && g_known && (*g_limit == 0.f || kBelievable.Allow(*g_limit))) g_arks_limit = *g_limit; // someone may have changed it meanwhile
             Feature::SetOn(on);
             g_waited = g_quiet = 0.0;

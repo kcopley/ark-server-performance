@@ -1,7 +1,7 @@
 // Spawn zones: remove surplus wild creatures over several checks instead of all in one tick.
 //
 // What ARK does
-//   A spawn zone with more wild creatures than it should have removes up to 15 of them in one tick, which can take 65 ms.
+//   A spawn zone with more wild creatures than it should have removes up to 15 of them in one tick, which can take almost 100 ms.
 //   Then it pauses before the next round.
 //
 // What this changes

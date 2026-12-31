@@ -58,7 +58,7 @@ This is the average time on the game thread per tick, in ms, from the same round
 
 ## Findings
 
-In findings 3, 5, 6 and 7 the faster sorting was already on, so the percentages are for that one change on top of it. The numbers move by a few ms from one session to the next, so I'd only compare them within one finding.
+In findings 3, 5, 6, 7 and 9 the faster sorting was already on, so the percentages are for that one change on top of it. The numbers move by a few ms from one session to the next, so I'd only compare them within one finding.
 
 ### 1. Sorting creatures for replication
 
@@ -164,9 +164,9 @@ The shield belongs to the map. Bee queens are in the base game, but I only measu
 `FChaosEngineInterface::ReleaseActor`
 
 - **What happens:** When something with collision is removed, its physics body goes on a list. Once 60 seconds have passed since the last time, the next removal deletes everything on the list at once. Unloading pieces of the map fills it up quickly.
-- **Cost:** 197 to 383 ms in one tick on Dragontopia after teleports, with 290,000 to 560,000 bodies on the list. In ordinary play it was 12 to 44 ms. It's only 5 to 14 ms on the Island, where the list stays much shorter.
+- **Cost:** 150 to 383 ms in one tick on Dragontopia after teleports, with 250,000 to 560,000 bodies on the list. In ordinary play it was 12 to 44 ms, and once 125 ms in a round soon after teleports. It's only 5 to 14 ms on the Island, where the list stays much shorter.
 - **What I changed:** When there are 500 on the list, the next removal empties it. ARK's own code still does the deleting. The plugin only sets the time of the last one back to 0, so ARK thinks the 60 seconds are over. This is new in v0.3.
-- **Result:** Emptying the list took at most 2.1 ms on both maps. It gets rid of those long ticks, but it doesn't make the average tick shorter. I switched it on and off every 10 seconds on Dragontopia, and the average was 23.6 ms with it and 23.5 ms without.
+- **Result:** Emptying the list took at most 2.1 ms at a time on both maps, apart from the first time after I switched it on, when everything already there had to go (up to 168 ms). So that one long part is gone, but other things still make long ticks after teleports. The longest ones were 0.6 to 0.9 s with and without it. It doesn't make the average tick shorter either. I switched it on and off every 10 seconds on Dragontopia, and the average was 23.6 ms with it and 23.5 ms without, which is within what I can measure (about 1 ms).
 - **What I'd try in the game:** The same, since it's only one check. I'd look at one thing first: with 40 or more active physics bodies, the server also starts a task on another core when it empties the list, and I couldn't find where it waits for that. There were no active ones on my server, so it never came up, but emptying the list more often would make it matter more.
 
 ## How it was measured

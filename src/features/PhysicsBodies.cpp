@@ -1,4 +1,4 @@
-// Physics bodies: delete removed ones a few at a time.
+// Physics bodies: delete removed ones 500 at a time.
 //
 // What ARK does
 //   When something with collision is removed, its physics body goes on a list. Once more than 60 seconds have passed
@@ -8,9 +8,10 @@
 // What this changes
 //   Once 500 bodies are on the list, the next removal empties it. ARK's own code still does the deleting. It keeps the
 //   time of the last one in a static value, and setting that to 0 makes it empty the list at this removal.
-//   With 40 or more active bodies, ARK also starts a task on another core when it empties the list, and goes on changing
-//   the same data without waiting for it. Doing that often could crash, so then the list is left to ARK's own 60 seconds.
-//   There were none in any test.
+//   With 40 or more active bodies, ARK also starts a task on another core when it empties the list, and there's no sign
+//   that it waits for it. Doing that often could crash, so then the list is left to ARK's own 60 seconds. There were none
+//   in any test. While physics simulation is allowed (-ForceAllowPhysicsSimulation, or an admin switching it on), ARK
+//   doesn't empty the list inside the removal but later, so then it's left to ARK too.
 //
 // Side effects
 //   Bodies are deleted sooner after they are removed. If something still uses one by then, a crash is more likely.
@@ -32,12 +33,14 @@ namespace
     constexpr int kEvolution = 0xb68, kParticles = 0x2c8, kActive = 0x698; // from the solver to how many bodies are active
     constexpr int kTaskFrom = 40;             // ARK's own number, p.Chaos.GlobalSmallBatchSize
     constexpr double kArksSeconds = 60.0;
+    constexpr const char* kSimulation = "Global.GPrimal_IsPhysicsSimulationAllowed";
 
     constexpr Limits kFromLimits{ 100, 100000 };
     double g_from_config = 500;
     int g_from = 500;
 
-    double* g_last_time = nullptr; // ARK's own
+    double* g_last_time = nullptr;       // ARK's own
+    const bool* g_simulation = nullptr;  // ARK's own, and it can change while the server runs
     bool g_inside = false;         // a removal can lead to another one
     long long g_times = 0, g_left = 0;
     int g_most = 0;
@@ -62,7 +65,7 @@ namespace
     bool IsTime(const void* solver)
     {
         if (ReadAt<int>(solver, kWaiting) < g_from) return false;
-        if (ActiveBodies(solver) >= kTaskFrom) { ++g_left; return false; }
+        if (*g_simulation || ActiveBodies(solver) >= kTaskFrom) { ++g_left; return false; }
         if (!g_last_time) g_last_time = FindLastTime(solver);
         if (g_last_time) return true;
         try { PhysicsBodiesFeature().Fail("ARK's code for deleting bodies looks different"); }
@@ -100,7 +103,12 @@ namespace
 
         std::span<Hook> Hooks() override { return g_hooks; }
         void ReadConfig(const ConfigBlock& block) override { g_from_config = block.Number("FromBodies", 500, kFromLimits); }
-        std::string Prepare() override { return GameNames::WhyNotTested(); }
+        GameNames::List Needs() const override { return { { kSimulation } }; }
+        std::string Prepare() override
+        {
+            g_simulation = static_cast<const bool*>(GetDataAddress(kSimulation));
+            return g_simulation ? GameNames::WhyNotTested() : "ARK's setting for physics simulation wasn't found";
+        }
         void SetOn(bool on) override
         {
             g_from = static_cast<int>(g_from_config);

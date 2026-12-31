@@ -18,5 +18,5 @@ $root = if ($Vcpkg -match ' ') { "$Vcpkg\\" } else { "$Vcpkg\" }
 if ($LASTEXITCODE -ne 0) { throw "The build failed (MSBuild exit code $LASTEXITCODE)." }
 $to = Join-Path $PSScriptRoot 'out\ArkServerPerformance'
 New-Item -ItemType Directory -Force -Path $to | Out-Null
-Copy-Item (Join-Path $PSScriptRoot 'out\ArkServerPerformance.dll'), (Join-Path $PSScriptRoot 'configs\config.json'), (Join-Path $PSScriptRoot 'configs\PluginInfo.json') $to -Force
+Copy-Item (Join-Path $PSScriptRoot 'out\ArkServerPerformance.dll'), (Join-Path $PSScriptRoot 'configs\config.json'), (Join-Path $PSScriptRoot 'configs\PluginInfo.json'), (Join-Path $PSScriptRoot 'LICENSE') $to -Force
 Write-Host "Built: $to"

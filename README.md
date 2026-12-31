@@ -12,7 +12,7 @@ Disclosure: I do use Claude Code in my development.
 
 Dragontopia, new world without player bases, 8 scripted players, Ryzen 7 8745HS:
 
-| | ARK | With the features that are on by default, and SpreadSearch |
+| | ARK | With the features that were on by default in v0.1 |
 |---|---|---|
 | Average tick | 62 ms | 28 ms |
 | Ticks over 33.3 ms | 99.9% | 9.8% |
@@ -34,7 +34,7 @@ How this was measured, and which ARK functions take the time: [docs/server-profi
 | WakingCreatures | on | `waking` | Limits the time for waking creatures |
 | MapPieceRemoval | on | `pieces` | Quicker unloading of pieces of the map |
 | BackgroundLoading | on | `loading` | No waiting for pieces of the map far from players |
-| PhysicsBodies | on | `bodies` | Deletes removed physics bodies a few at a time |
+| PhysicsBodies | on | `bodies` | Deletes removed physics bodies 500 at a time |
 | SpawnZones | on | `zones` | Removes surplus wild creatures in steps |
 | BeeHives | on | `hives` | Bee queens look close by first |
 | WideSearches | on | `searches` | Dragontopia's shield skips wild creatures |
@@ -49,7 +49,7 @@ How this was measured, and which ARK functions take the time: [docs/server-profi
 
 Don't load, unload or replace it while the server is running. It can crash.
 
-To update from 0.1, stop the server and copy the new files over the old ones. If you keep your own `config.json`, set `Enabled` under `SpreadSearch` to false. It was on by default in 0.1.
+To update, stop the server and copy the new files over the old ones. You can keep your own `config.json`. New features then use their defaults, so PhysicsBodies is on. If you update from 0.1, set `Enabled` under `SpreadSearch` to false. It was on by default in 0.1.
 
 ## Settings
 
@@ -169,9 +169,9 @@ When something with collision is removed, ARK keeps its physics body on a list a
 Side effects:
 
 - **Gameplay:** None known.
-- **Stability:** Bodies are deleted sooner after they are removed. If ARK or a mod still uses one by then, a crash is more likely. With 40 or more active physics bodies it leaves the list to ARK, because ARK then uses another core for part of the work without waiting for it. There were none in the tests.
+- **Stability:** Bodies are deleted sooner after they are removed. If ARK or a mod still uses one by then, a crash is more likely. It leaves the list to ARK with 40 or more active (moving) physics bodies, because ARK then also starts work on another core and there's no sign that it waits for that. There were none in the tests. It also leaves it to ARK while physics simulation is allowed (`-ForceAllowPhysicsSimulation`).
 - **Other mods and plugins:** None known.
-- **Tested:** On Dragontopia with 8 scripted players, emptying the list took 197-383 ms after teleports and 12-44 ms in ordinary play with ARK's way, and at most 2.1 ms with this. On the Island it was 5-14 ms against 2 ms. The average tick stayed the same. If you turn it on with a command, the first time still takes long, because it empties everything that's already there.
+- **Tested:** In short rounds with 8 scripted players, less than an hour in total. On Dragontopia, emptying the list took 150-383 ms after teleports with ARK's way. In ordinary play it took 12-44 ms, and once 125 ms soon after teleports. With this it was at most 2.1 ms at a time. On the Island it was 5-14 ms against 2 ms. Teleports still make other long ticks. In ordinary play on Dragontopia, the average tick didn't change by more than could be measured (about 1 ms). If you turn it on with a command, the first time still takes long, because it empties everything that's already there.
 
 ### SpawnZones
 

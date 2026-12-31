@@ -97,10 +97,11 @@ Side effects:
 
 ### SpreadDeleting
 
-From time to time ARK looks for objects that nothing uses any more and deletes them all in one tick (garbage collection). This deletes them over many ticks.
+From time to time ARK looks for objects that nothing uses any more and deletes them all in one tick (garbage collection). This deletes them over many ticks. If that takes more than 20 seconds, it gets more time per tick until it's done.
 
-- `BudgetMs`: Most time per tick for deleting, 0.5 to 50 ms. Default: 3.
+- `BudgetMs`: Time per tick for deleting to start with, 0.5 to 50 ms. Default: 3.
 - `BudgetPercentOfTick`: The same limit as a percentage of a normal tick, 0 to 50. The larger of the two is used. This one never goes above 15 ms. Default: 10.
+- `MaxMs`: How far it can climb when a clean-up takes long, 0.5 to 50 ms. Default: 25.
 
 Side effects:
 
@@ -147,7 +148,7 @@ Side effects:
 
 ### BackgroundLoading
 
-ARK freezes the server while it loads a new piece of the map. This loads the piece in the background, unless a player is within 150 m of it.
+ARK freezes the server while it loads a new piece of the map. This loads the piece in the background, unless a player is within 150 m of it. If a player gets that close while it's still loading, the server waits for the rest.
 
 Side effects:
 
@@ -158,7 +159,7 @@ Side effects:
 
 ### SpawnZones
 
-A spawn zone with too many wild creatures removes up to 15 of them in one tick. This stops after 3 ms and goes on at the zone's next check.
+A spawn zone with too many wild creatures removes up to 15 of them in one tick. This gives all zones together 3 ms per tick, and a zone that isn't done goes on at its next check. If zones stay too full for more than 10 seconds, it climbs to 10 ms.
 
 Side effects:
 

@@ -8,6 +8,7 @@
 // What this changes
 //   SpreadDeleting   Asks Unreal for a clean-up that isn't a full one, so Unreal deletes the objects over the next
 //                    ticks. Each tick gets 3 ms for it, or 10% of a normal tick if that is more, and then 15 ms at most.
+//                    If a clean-up isn't done after 20 seconds, this climbs to 25 ms over the next 20.
 //   SpreadSearch     Turns on Unreal's own setting for spreading the search (gc.AllowIncrementalReachability).
 //                    With SpreadDeleting off, everything it found is still deleted in one go.
 //
@@ -32,13 +33,16 @@ namespace
 
     constexpr Limits kBudget = { 0.5, 50.0 };        // ms per tick
     constexpr Limits kBudgetPercent = { 0.0, 50.0 }; // of a normal tick
-    constexpr double kNormalBudget = 3.0, kNormalPercent = 10.0;
+    constexpr Limits kMost = { 0.5, 50.0 };         // ms. ARK itself never gives more than 50
+    constexpr double kNormalBudget = 3.0, kNormalPercent = 10.0, kNormalMost = 25.0;
+    constexpr double kPatience = 20.0, kClimb = 20.0; // seconds
     constexpr double kMostFromPercent = 15.0;       // ms, so that a clean-up never makes a slow server much slower
     constexpr double kFreeze = 500.0;               // ms. A tick this long isn't normal, it's a save or a freeze
     constexpr double kSmoothing = 0.02;             // how much each tick counts for the normal one, so about the last 50 do
     constexpr double kTooLong = 120000.0;           // ms
 
     double g_config_budget = kNormalBudget, g_budget_ms = kNormalBudget;
+    double g_most_ms = kNormalMost;
     double g_tick_share = kNormalPercent / 100.0;
     double g_normal_tick_ms = 0.0;
     const unsigned char* g_search_setting = nullptr; // null while SpreadSearch isn't enabled
@@ -47,9 +51,16 @@ namespace
     bool g_warned = false;       // that this clean-up takes too long
     Clock::time_point g_started;
     long long g_cleanups = 0, g_spread_cleanups = 0;
+    double g_longest_s = 0.0;
 
-    // With many players the ticks are long and few, and 3 ms never catches up
-    double BudgetNow() { return (std::max)(g_budget_ms, (std::min)(kMostFromPercent, g_normal_tick_ms * g_tick_share)); }
+    // With many players the ticks are long and few, and 3 ms never catches up. So it's a part of the tick if that is more,
+    // and it climbs while a clean-up goes on for long
+    double BudgetNow()
+    {
+        const double start = (std::max)(g_budget_ms, (std::min)(kMostFromPercent, g_normal_tick_ms * g_tick_share));
+        if (!g_spreading || start >= g_most_ms) return start;
+        return start + (g_most_ms - start) * std::clamp((MsSince(g_started) / 1000.0 - kPatience) / kClimb, 0.0, 1.0);
+    }
 
     bool SearchIsSpread() { return g_search_setting && *g_search_setting != 0; }
     bool SearchPending() { return g_search_setting && NativeCall<bool>(nullptr, kSearchPending); }
@@ -108,6 +119,7 @@ namespace
         void ReadConfig(const ConfigBlock& block) override
         {
             g_config_budget = g_budget_ms = block.Number("BudgetMs", kNormalBudget, kBudget);
+            g_most_ms = block.Number("MaxMs", kNormalMost, kMost);
             g_tick_share = block.Number("BudgetPercentOfTick", kNormalPercent, kBudgetPercent) / 100.0;
         }
         GameNames::List Needs() const override { return { { kDeletingPending } }; }
@@ -128,19 +140,24 @@ namespace
         {
             if (ms < kFreeze) g_normal_tick_ms += (ms - g_normal_tick_ms) * kSmoothing;
             if (!g_spreading) return;
-            if (!DeletingPending() && !SearchPending()) g_spreading = false;
+            if (!DeletingPending() && !SearchPending())
+            {
+                g_spreading = false;
+                g_longest_s = (std::max)(g_longest_s, MsSince(g_started) / 1000.0);
+            }
             else if (!g_warned && MsSince(g_started) > kTooLong)
             {
                 g_warned = true;
                 Log::GetLog()->warn("A clean-up has been going on for 2 minutes. ARK starts no new one until it ends, so memory can grow. "
-                                    "A higher BudgetMs in SpreadDeleting makes it quicker");
+                                    "A higher MaxMs in SpreadDeleting makes it quicker");
             }
         }
-        void ResetCounters() override { g_cleanups = g_spread_cleanups = 0; }
+        void ResetCounters() override { g_cleanups = g_spread_cleanups = 0; g_longest_s = 0.0; }
         std::string Details() const override
         {
             char line[200];
-            std::snprintf(line, sizeof(line), "At most %.1f ms per tick, %lld of %lld clean-ups spread%s", BudgetNow(), g_spread_cleanups, g_cleanups, g_spreading ? ", one is going on now" : "");
+            std::snprintf(line, sizeof(line), "At most %.1f ms per tick now (up to %.0f), %lld of %lld clean-ups spread, the longest took %.0f s%s", BudgetNow(), (std::max)(g_most_ms, BudgetNow()), g_spread_cleanups, g_cleanups,
+                          g_longest_s, g_spreading ? (", one has been going on for " + std::to_string(static_cast<int>(MsSince(g_started) / 1000.0)) + " s").c_str() : "");
             return line;
         }
     } g_deleting;

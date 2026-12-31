@@ -7,6 +7,7 @@
 // What this changes
 //   The piece loads in the background while the server goes on. ARK's own wait is kept when a player is within 150 m of
 //   the piece, for example after a teleport or a respawn, when the piece is always loaded, and when we can't tell.
+//   If a player comes that close while a piece is still loading, the server waits for the rest of it.
 //
 // Side effects
 //   A piece can arrive a few ticks later. Something awake and more than 150 m from every player could get to it before
@@ -14,6 +15,7 @@
 //
 // ARK functions hooked
 //   ULevelStreaming::RequestLevel    asks for a piece, with or without waiting for it
+//   LoadPackageAsync                 only to know the number of the request, which it takes to wait for it later
 
 #include "Features.h"
 
@@ -28,14 +30,23 @@ namespace
     constexpr const char* kGetLocation = "APlayerController.GetStreamingSourceLocationAndRotation(UE::Math::TVector<double>&,UE::Math::TRotator<double>&)";
     constexpr int kAlwaysWait = 1, kWaitIfAlwaysLoaded = 0; // ULevelStreaming::EReqLevelBlock, as numbered in ARK build 27643206
     constexpr double kNear = 15000.0; // cm
+    constexpr const char* kState = "ULevelStreaming.CurrentState";
+    constexpr const char* kWaitFor = "Global.FlushAsyncLoading(int)";
+    constexpr unsigned char kStillLoading = 3; // ULevelStreaming's own numbers, build 27643206
     constexpr const char* kPieceClass = "WorldPartitionLevelStreamingDynamic";
 
-    int g_class_offset = -1, g_cell_offset = -1, g_data_offset = -1;
+    int g_class_offset = -1, g_cell_offset = -1, g_data_offset = -1, g_state_offset = -1;
     std::unordered_map<const void*, bool> g_is_map_piece; // by class
-    long long g_background = 0, g_near = 0, g_unknown = 0;
+    long long g_background = 0, g_near = 0, g_unknown = 0, g_caught_up = 0;
+    double g_longest_ms = 0.0; // that a piece took to load in the background
 
-    // True when a player is near, seen from above, and when we can't tell
-    bool ShouldWait(void* streaming, UWorld* world)
+    struct Loading { TWeakObjectPtr<UObject> Piece; int Request; Clock::time_point Since; };
+    std::vector<Loading> g_loading; // in the background now
+    bool g_asking = false;          // inside a RequestLevel that doesn't wait
+    int g_request = 0;              // the number it got
+
+    // Seen from above. Also true when we can't tell
+    bool PlayerNear(void* streaming, UWorld* world)
     {
         UObject* type = ReadAt<UObject*>(streaming, g_class_offset);
         const auto [known, is_new] = g_is_map_piece.try_emplace(type, false);
@@ -58,7 +69,7 @@ namespace
             NativeCall<void, FVector*, FRotator*>(player, kGetLocation, &at, &facing);
             const double x = (std::max)({ box.Min[0] - at.X, 0.0, at.X - box.Max[0] });
             const double y = (std::max)({ box.Min[1] - at.Y, 0.0, at.Y - box.Max[1] });
-            if (std::sqrt(x * x + y * y) < kNear) { ++g_near; return true; }
+            if (std::sqrt(x * x + y * y) < kNear) return true;
         }
         return false;
     }
@@ -67,17 +78,36 @@ namespace
 DECLARE_HOOK(Loading_RequestLevel, bool, void*, void*, bool, int);
 bool Hook_Loading_RequestLevel(void* streaming, void* world, bool allow_loading, int wait)
 {
-    if (BackgroundLoadingFeature().On && wait == kAlwaysWait && OnGameThread() && !ShouldWait(streaming, static_cast<UWorld*>(world)))
+    if (!BackgroundLoadingFeature().On || wait != kAlwaysWait || !OnGameThread()) return Loading_RequestLevel_original(streaming, world, allow_loading, wait);
+    const long long unknown_before = g_unknown;
+    if (PlayerNear(streaming, static_cast<UWorld*>(world)))
     {
-        wait = kWaitIfAlwaysLoaded;
-        ++g_background;
+        if (g_unknown == unknown_before) ++g_near;
+        return Loading_RequestLevel_original(streaming, world, allow_loading, wait);
     }
-    return Loading_RequestLevel_original(streaming, world, allow_loading, wait);
+    ++g_background;
+    g_request = 0;
+    g_asking = true;
+    const bool asked = Loading_RequestLevel_original(streaming, world, allow_loading, kWaitIfAlwaysLoaded);
+    g_asking = false;
+    if (g_request > 0) g_loading.push_back({ GetWeakReference(static_cast<UObject*>(streaming)), g_request, Clock::now() });
+    return asked;
+}
+
+DECLARE_HOOK(Loading_LoadPackage, int, void*, std::uint64_t, void*, std::uint64_t, std::uint64_t, std::uint64_t, void*, std::uint64_t);
+int Hook_Loading_LoadPackage(void* path, std::uint64_t name, void* when_done, std::uint64_t flags, std::uint64_t a, std::uint64_t b, void* context, std::uint64_t c)
+{
+    const int request = Loading_LoadPackage_original(path, name, when_done, flags, a, b, context, c);
+    if (g_asking && OnGameThread()) g_request = request;
+    return request;
 }
 
 namespace
 {
-    Hook g_hooks[] = { HOOK("ULevelStreaming.RequestLevel(UWorld*,bool,ULevelStreaming::EReqLevelBlock)", Loading_RequestLevel) };
+    Hook g_hooks[] = {
+        HOOK("ULevelStreaming.RequestLevel(UWorld*,bool,ULevelStreaming::EReqLevelBlock)", Loading_RequestLevel),
+        HOOK("Global.LoadPackageAsync(FPackagePath&,FName,TDelegate<void__cdecl(FName&,UPackage*,EAsyncLoadingResult::Type)>,EPackageFlags,int,int,FLinkerInstancingContext*,unsignedint)", Loading_LoadPackage),
+    };
 
     class BackgroundLoading : public Feature
     {
@@ -86,7 +116,7 @@ namespace
 
         GameNames::List Needs() const override
         {
-            GameNames::List list{ { kGetCell, kGetBounds, kGetLocation, "UWorld.PlayerControllerList", "FWeakObjectPtr.Get(bool)",
+            GameNames::List list{ { kGetCell, kGetBounds, kGetLocation, kState, kWaitFor, "UWorld.PlayerControllerList", "FWeakObjectPtr.Get(bool)", "FWeakObjectPtr.operator=(FObjectPtr)",
                                     "UWorldPartitionLevelStreamingDynamic.StreamingCell", "UWorldPartitionRuntimeCell.RuntimeCellData" } };
             list.Add({ kNamesForClassName });
             list.Add({ kNamesForText });
@@ -98,13 +128,31 @@ namespace
             g_class_offset = GameNames::FieldOffset("UObjectBase.ClassPrivate");
             g_cell_offset = GameNames::FieldOffset("UWorldPartitionLevelStreamingDynamic.StreamingCell");
             g_data_offset = GameNames::FieldOffset("UWorldPartitionRuntimeCell.RuntimeCellData");
-            return g_class_offset > 0 && g_cell_offset > 0 && g_data_offset > 0 ? "" : "unexpected field offsets, probably an ARK update";
+            g_state_offset = GameNames::FieldOffset(kState);
+            return g_class_offset > 0 && g_cell_offset > 0 && g_data_offset > 0 && g_state_offset > 0 ? "" : "unexpected field offsets, probably an ARK update";
         }
-        void ResetCounters() override { g_background = g_near = g_unknown = 0; }
+        // Also while it's off, for what is still loading from before
+        void BeginTick(UWorld* world) override
+        {
+            for (std::size_t i = 0; i < g_loading.size();)
+            {
+                UObject* piece = g_loading[i].Piece.Get();
+                if (piece && ReadAt<unsigned char>(piece, g_state_offset) == kStillLoading)
+                {
+                    if (!PlayerNear(piece, world)) { ++i; continue; }
+                    ++g_caught_up;
+                    NativeCall<void, int>(nullptr, kWaitFor, g_loading[i].Request);
+                }
+                g_longest_ms = (std::max)(g_longest_ms, MsSince(g_loading[i].Since));
+                g_loading.erase(g_loading.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+        }
+        void ResetCounters() override { g_background = g_near = g_unknown = g_caught_up = 0; g_longest_ms = 0.0; }
         std::string Details() const override
         {
-            char line[200];
-            std::snprintf(line, sizeof(line), "%lld pieces loaded in the background. Waited for %lld with a player near and %lld where the distance was unknown", g_background, g_near, g_unknown);
+            char line[300];
+            std::snprintf(line, sizeof(line), "%lld pieces loaded in the background, the slowest in %.0f ms. Waited for %lld with a player near, %lld that a player came near to, and %lld where the distance was unknown",
+                          g_background, g_longest_ms, g_near, g_caught_up, g_unknown);
             return line;
         }
     } g_feature;

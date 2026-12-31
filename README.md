@@ -34,6 +34,7 @@ How this was measured, and which ARK functions take the time: [docs/server-profi
 | WakingCreatures | on | `waking` | Limits the time for waking creatures |
 | MapPieceRemoval | on | `pieces` | Quicker unloading of pieces of the map |
 | BackgroundLoading | on | `loading` | No waiting for pieces of the map far from players |
+| PhysicsBodies | on | `bodies` | Deletes removed physics bodies a few at a time |
 | SpawnZones | on | `zones` | Removes surplus wild creatures in steps |
 | BeeHives | on | `hives` | Bee queens look close by first |
 | WideSearches | on | `searches` | Dragontopia's shield skips wild creatures |
@@ -66,7 +67,7 @@ A feature that is off in `config.json` can't be turned on with a command.
 
 ## What each feature does
 
-If a function or value a feature needs is gone after an ARK update, the feature stays off and the log says so. MapPieceRemoval, BackgroundLoading and WideSearches only run on the ARK build they were made for, so every ARK update turns them off until the plugin is updated. It can't notice every change inside ARK, so test after an update.
+If a function or value a feature needs is gone after an ARK update, the feature stays off and the log says so. MapPieceRemoval, BackgroundLoading, PhysicsBodies and WideSearches only run on the ARK build they were made for, so every ARK update turns them off until the plugin is updated. It can't notice every change inside ARK, so test after an update.
 
 ### Sorting
 
@@ -158,6 +159,19 @@ Side effects:
 - **Stability:** None known.
 - **Other mods and plugins:** None known.
 - **Tested:** With Sorting on, ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. In about 420 test teleports, some with this off, there was no ground under the player 4 times. At least one of those was with ARK's way. Only the ground was checked, because the scripted players can't fall.
+
+### PhysicsBodies
+
+When something with collision is removed, ARK keeps its physics body on a list and deletes the whole list in one tick, at most once a minute. This empties the list every time 500 bodies are on it.
+
+- `FromBodies`: Bodies on the list before it's emptied, 100 to 100000. Default: 500.
+
+Side effects:
+
+- **Gameplay:** None known.
+- **Stability:** Bodies are deleted sooner after they are removed. If ARK or a mod still uses one by then, a crash is more likely. With 40 or more active physics bodies it leaves the list to ARK, because ARK then uses another core for part of the work without waiting for it. There were none in the tests.
+- **Other mods and plugins:** None known.
+- **Tested:** On Dragontopia with 8 scripted players, emptying the list took 197-383 ms after teleports and 12-44 ms in ordinary play with ARK's way, and at most 2.1 ms with this. On the Island it was 5-14 ms against 2 ms. The average tick stayed the same. If you turn it on with a command, the first time still takes long, because it empties everything that's already there.
 
 ### SpawnZones
 

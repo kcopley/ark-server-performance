@@ -102,6 +102,20 @@
             "Tested": "With Sorting on, ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. In about 420 test teleports, some with this off, there was no ground under the player 4 times. At least one of those was with ARK's way. Only the ground was checked, because the scripted players can't fall."
         }
     },
+    "PhysicsBodies": {
+        "Enabled": true,
+        "FromBodies": 500,
+        "What": "When something with collision is removed, ARK keeps its physics body on a list and deletes the whole list in one tick, at most once a minute. This empties the list every time 500 bodies are on it.",
+        "Settings": {
+            "FromBodies": "Bodies on the list before it's emptied, 100 to 100000."
+        },
+        "SideEffects": {
+            "Gameplay": "None known.",
+            "Stability": "Bodies are deleted sooner after they are removed. If ARK or a mod still uses one by then, a crash is more likely. With 40 or more active physics bodies it leaves the list to ARK, because ARK then uses another core for part of the work without waiting for it. There were none in the tests.",
+            "Other mods and plugins": "None known.",
+            "Tested": "On Dragontopia with 8 scripted players, emptying the list took 197-383 ms after teleports and 12-44 ms in ordinary play with ARK's way, and at most 2.1 ms with this. On the Island it was 5-14 ms against 2 ms. The average tick stayed the same. If you turn it on with a command, the first time still takes long, because it empties everything that's already there."
+        }
+    },
     "SpawnZones": {
         "Enabled": true,
         "What": "A spawn zone with too many wild creatures removes up to 15 of them in one tick. This gives all zones together 3 ms per tick for removing, and a zone that isn't done goes on at its next check. If zones stay too full for more than 10 seconds, it climbs to 10 ms.",

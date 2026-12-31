@@ -10,6 +10,7 @@ Feature& SpreadSearchFeature();      // features/SpreadCleanup.cpp
 Feature& WakingCreaturesFeature();   // features/WakingCreatures.cpp
 Feature& MapPieceRemovalFeature();   // features/MapPieceRemoval.cpp
 Feature& BackgroundLoadingFeature(); // features/BackgroundLoading.cpp
+Feature& PhysicsBodiesFeature();     // features/PhysicsBodies.cpp
 Feature& SpawnZonesFeature();        // features/SpawnZones.cpp
 Feature& BeeHivesFeature();          // features/BeeHives.cpp
 Feature& WideSearchesFeature();      // features/WideSearches.cpp

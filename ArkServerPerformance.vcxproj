@@ -20,6 +20,7 @@
     <ClCompile Include="src\features\BackgroundLoading.cpp" />
     <ClCompile Include="src\features\SpawnZones.cpp" />
     <ClCompile Include="src\features\BeeHives.cpp" />
+    <ClCompile Include="src\features\PhysicsBodies.cpp" />
     <ClCompile Include="src\features\WideSearches.cpp" />
     <ClCompile Include="src\features\PlayersChecked.cpp" />
     <ClCompile Include="src\features\SkipIdleUpdates.cpp" />

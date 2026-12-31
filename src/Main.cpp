@@ -6,7 +6,7 @@ const std::vector<Feature*>& AllFeatures()
 {
     static const std::vector<Feature*> all = {
         &SortingFeature(), &CrowdSharingFeature(), &SpreadDeletingFeature(), &SpreadSearchFeature(), &WakingCreaturesFeature(),
-        &MapPieceRemovalFeature(), &BackgroundLoadingFeature(), &SpawnZonesFeature(), &BeeHivesFeature(), &WideSearchesFeature(),
+        &MapPieceRemovalFeature(), &BackgroundLoadingFeature(), &PhysicsBodiesFeature(), &SpawnZonesFeature(), &BeeHivesFeature(), &WideSearchesFeature(),
         &PlayersCheckedFeature(), &SkipIdleUpdatesFeature(),
     };
     return all;

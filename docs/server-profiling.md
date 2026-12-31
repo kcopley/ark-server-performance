@@ -26,7 +26,7 @@ With 8 scripted players, two rounds of about a minute each way:
 - **Dragontopia:** a new world with about 83,000 creatures, no bases and no mods.
 - **Island:** a copy of a world people had played in, with about 31,000 creatures and 12 mods. No garbage collection ran in these rounds, so its long tick isn't in the table (see finding 4). The plugin's waking limit (finding 6) wasn't active yet, and nobody teleported.
 
-If I could only point at a few things, it would be these. The first three shorten the average tick, and the other three mostly get rid of the long ones:
+If I could only point at a few things, it would be these. The first three shorten the average tick, and the others mostly get rid of the long ones:
 
 | | Function | Problem | Possible fix |
 |---|---|---|---|
@@ -36,6 +36,7 @@ If I could only point at a few things, it would be these. The first three shorte
 | 4 | `TryCollectGarbage` | The whole clean-up runs in one tick | Let Unreal delete over several ticks |
 | 5 | `ULevelStreaming::RequestLevel` | The server waits until a piece of map is loaded, even far from players | Only wait when a player is close |
 | 6 | `ABasePrimalWorldSettings::Tick` | Waking creatures has no time limit on the Island, and 100 ms per tick on Dragontopia | Use the limit everywhere, but lower, with a queue system that climbs if the queue grows too long. |
+| 9 | `FChaosEngineInterface::ReleaseActor` | Removed physics bodies pile up for a minute, then all get deleted in one tick | Delete them every few hundred |
 
 ## Where a tick goes
 
@@ -157,6 +158,16 @@ The shield belongs to the map. Bee queens are in the base game, but I only measu
 
 - **Shield check:** `DT_DayCycle.EI_ApplySphere` searches 6 km around itself once a second with `UVictoryCore::ServerOctreeOverlapActorsClass`, then skips the wild creatures in Blueprint. It took 15 to 35 ms. When the search only returns players and tames it takes under 0.5 ms, and the same ones are charged.
 - **Bee queens:** `Bee_Queen_Character_BP_C.Init` searches all tree parts within 120 m for a hive spot, 9 to 13 ms on average and up to 39 ms. Looking within 40 m first took 3.7 ms on average. Just as many queens found a place.
+
+### 9. Deleting removed physics bodies
+
+`FChaosEngineInterface::ReleaseActor`
+
+- **What happens:** When something with collision is removed, its physics body goes on a list. Once 60 seconds have passed since the last time, the next removal deletes everything on the list at once. Unloading pieces of the map fills it up quickly.
+- **Cost:** 197 to 383 ms in one tick on Dragontopia after teleports, with 290,000 to 560,000 bodies on the list. In ordinary play it was 12 to 44 ms. It's only 5 to 14 ms on the Island, where the list stays much shorter.
+- **What I changed:** When there are 500 on the list, the next removal empties it. ARK's own code still does the deleting. The plugin only sets the time of the last one back to 0, so ARK thinks the 60 seconds are over. This is new in v0.3.
+- **Result:** Emptying the list took at most 2.1 ms on both maps. It gets rid of those long ticks, but it doesn't make the average tick shorter. I switched it on and off every 10 seconds on Dragontopia, and the average was 23.6 ms with it and 23.5 ms without.
+- **What I'd try in the game:** The same, since it's only one check. I'd look at one thing first: with 40 or more active physics bodies, the server also starts a task on another core when it empties the list, and I couldn't find where it waits for that. There were no active ones on my server, so it never came up, but emptying the list more often would make it matter more.
 
 ## How it was measured
 

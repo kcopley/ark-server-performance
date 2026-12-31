@@ -2,13 +2,13 @@
 
 I've been looking at what the ASA dedicated server spends its time on, mostly on Dragontopia and the Island. This is what I found, which functions it comes from, and what I think could be changed in the game itself.
 
-I tried most of these changes in a server plugin, [ArkServerPerformance](../README.md), which is what "the plugin" means below. You don't need it or its code to read this. Nearly all of it was measured with scripted players, so treat the numbers as a guide to where the time goes, since a full server will look different.
+I tried most of these changes in a server plugin, [ArkServerPerformance](../README.md). Nearly all of it was measured with scripted players, so treat the numbers with a grain of salt, since a full server will look different.
 
 Disclosure: I do use Claude Code in my development.
 
 - **ARK build:** 27643206, December 2026
 - **Server:** Ryzen 7 8745HS (8 cores, 16 threads), 32 GB, Windows 11, capped at 30 ticks per second
-- **Load:** scripted players on a private test server. One result, marked below, comes from a live server. See [How it was measured](#how-it-was-measured)
+- **Load:** scripted players on a private test server. See [How it was measured](#how-it-was-measured)
 
 ## Summary
 
@@ -30,12 +30,12 @@ If I could only point at a few things, it would be these. The first three shorte
 
 | | Function | Problem | Possible fix |
 |---|---|---|---|
-| 1 | `UReplicationGraphNode_GridSpatialization2D::PrepareForReplication` | Every creature on the map is checked every tick, even in stasis | Only check the ones that moved |
-| 2 | `UDeferredMovementContext::Process` | Moves are split by map square, so a few squares near players get nearly all of them | Split by groups of nearby creatures |
-| 3 | `UWorld::RemoveFromWorld` | Every creature is told to check its ground for each piece of map that unloads | Tell awake creatures only, once per tick |
+| 1 | `UReplicationGraphNode_GridSpatialization2D::PrepareForReplication` | Every creature on the map is checked every tick, even in stasis | Only check the ones that moved/active creatures |
+| 2 | `UDeferredMovementContext::Process` | Moves are split by map square, so a few squares near players get nearly all of them | Split by groups of nearby creatures, instead |
+| 3 | `UWorld::RemoveFromWorld` | Every creature is told to check its ground for each piece of map that unloads | Tell awake creatures only, once per tick, because inactive ones haven't moved and won't move |
 | 4 | `TryCollectGarbage` | The whole clean-up runs in one tick | Let Unreal delete over several ticks |
 | 5 | `ULevelStreaming::RequestLevel` | The server waits until a piece of map is loaded, even far from players | Only wait when a player is close |
-| 6 | `ABasePrimalWorldSettings::Tick` | Waking creatures has no time limit on the Island, and 100 ms per tick on Dragontopia | Use the limit everywhere, but lower |
+| 6 | `ABasePrimalWorldSettings::Tick` | Waking creatures has no time limit on the Island, and 100 ms per tick on Dragontopia | Use the limit everywhere, but lower, with a queue system that climbs if the queue grows too long. |
 
 ## Where a tick goes
 
@@ -63,9 +63,9 @@ In findings 3, 5, 6 and 7 the faster sorting was already on, so the percentages 
 
 `UReplicationGraphNode_GridSpatialization2D::PrepareForReplication`, called from `UShooterReplicationGraph::ServerReplicateActors`
 
-- **What happens:** It goes through every creature in the grid's list and works out its grid squares again, every tick. Nearly all of them are in stasis and don't move. On the Island only 49 of about 31,000 moved within one second (measured on the previous build, 27595253).
-- **Cost:** About 30 ms per tick on Dragontopia and 10 ms on the Island. It goes up with the number of creatures, at about 0.35 microseconds each, and it hardly matters how many players are on.
-- **What I changed:** Awake creatures are sorted every tick, the ones in stasis every 30th tick. Creatures that wake up or teleport are sorted right away. ARK's own code still does the sorting.
+- **What happens:** It goes through every creature in the grid's list and works out its grid squares again, every tick. Nearly all of them are in stasis and don't move. On the Island, only 49 of ~31,000 moved in one second (measured on the previous build, 27595253), leaving a lot of room.
+- **Cost:** About 30 ms per tick on Dragontopia and 10 ms on the Island. It goes up fairly linearly with the number of creatures.
+- **What I changed:** Awake creatures are sorted every tick, the ones in stasis every 30th tick. Creatures that wake up or teleport are sorted right away. ARK's own code still does the sorting. In code, we take a list of creatures to be sorted by hooking in, remove all of the inactive ones from the list and place them into buckets, join the list and pass the list to the sorting function. After it's sorted, we re-integrate the inactive ones (that had not moved zones) and pass it to the ark layer.
 - **Result:** 30 to 2.7 ms on Dragontopia and 10.3 to 1.5 ms on the Island, measured with [SleeperSort](https://github.com/kcopley/ark-sleeper-sort), which is this one change as its own plugin. The admin of a live Dragontopia server reported 65.2 to 6.8 ms with SleeperSort, on other hardware.
 - **What I'd try in the game:** Mark an entry when its creature moves, and only go through the marked ones. The cost would then follow the number of creatures that move. Everything that moves an actor has to set the mark, including teleports. The grid node's dormancy support (`AddActor_Dormancy`), which treats dormant actors as static, might also work for creatures in stasis, but I haven't tried that.
 - **Also tried:** Unreal has a setting for pausing this step (`Net.RepGraph.Spatial.PauseDynamic`), but it made no difference for me on build 27595253.
@@ -76,7 +76,7 @@ In findings 3, 5, 6 and 7 the faster sorting was already on, so the percentages 
 
 - **What happens:** With more than 256 moves in a tick, the area they're in is split into 4 x 4 to 25 x 25 squares, depending on the number of moves. The squares run on several cores in four rounds, so that neighbours never run together. Creatures gather around players, so most of the moves end up in a few squares and the game thread sits waiting for those. With 256 moves or fewer, one core does everything.
 - **Cost:** 6.0 ms of game thread time on Dragontopia with 8 players, where ARK's own sharing ran in some of the ticks. 3.5 ms with 4 players, where it never did.
-- **What I changed:** Creatures less than 50 m apart, directly or through others, form a crowd. Each crowd runs on one core, and all crowds run in one round. It starts above 64 moves and uses up to 6 cores.
+- **What I changed:** Creatures less than 50 m apart, directly or through others, form a crowd. Each crowd runs on one core, and all crowds run in one round. It starts above 64 moves and uses up to 6 cores. This balances out the threading to utilize them more evenly.
 - **Result:** The time the game thread spends on moves:
 
 | 8 players, starting above 64 moves | Time |
@@ -107,7 +107,7 @@ I measured the 6-core row a bit later in the same session, when no limit gave 3.
 - **Cost:** 20 to 40 ms at a time with 85,000 creatures.
 - **What I changed:** Awake creatures and players are told once per tick, for all pieces together. A creature in stasis is told when it wakes up.
 - **Result:** Ticks over 35 ms went from 11% to about 4% on Dragontopia (one round without it, two with it).
-- **What I'd try in the game:** The same.
+- **What I'd try in the game:** The same as what was changed.
 
 ### 4. Garbage collection
 
@@ -118,7 +118,7 @@ I measured the 6-core row a bit later in the same session, when no limit gave 3.
 - **Why it's so often on Dragontopia:** Unreal also asks for one when 64 unloaded pieces of map are waiting (`s.ContinuouslyIncrementalGCWhileLevelsPendingPurge`). I tried 512, which gave fewer of them, but one took 1.3 s, so raising the number doesn't help by itself.
 - **What I changed:** The plugin asks for a clean-up without the full purge and gives the deleting 3 ms per tick, or up to 15 ms on a busy server. The search is spread with Unreal's experimental `gc.AllowIncrementalReachability`.
 - **Result:** The slowest tick in a clean-up was 40 to 87 ms on Dragontopia. In a second three-hour run on the Island it was 102 to 210 ms and once 396 ms. I also had it clean up every 8 minutes instead of 12 in that run, so the spreading may not be the whole gain.
-- **What I'd try in the game:** Spreading the deleting is the safe half and is already in the engine: ask for a clean-up without the full purge, and give `IncrementalPurgeGarbage` a small limit per tick. I'd be more careful with the spread search. It relies on `TObjectPtr` to notice pointers that change while it runs, so an object that is only moved into a raw pointer meanwhile could be deleted while it's still in use. I had 44 clean-ups in two long runs without a crash, but that doesn't rule it out.
+- **What I'd try in the game:** Spreading the deleting is the safe half and is already in the engine: ask for a clean-up without the full purge, and give `IncrementalPurgeGarbage` a small limit per tick. I'd be more careful with the spread search. It relies on `TObjectPtr` to notice pointers that change while it runs, so an object that is only moved into a raw pointer meanwhile could be deleted while it's still in use. I had 44 clean-ups in two long runs without a crash, but that doesn't rule it out. It does, however, have significant benefit to help avoid long ticks and had clear benefits to using both. I have not built it yet, but I would consider a climbing queue system similar to the creature wake system to ensure that high-load servers can still properly clear out garbage.
 
 ### 5. Loading a piece of the map
 
@@ -157,13 +157,6 @@ The shield belongs to the map. Bee queens are in the base game, but I only measu
 
 - **Shield check:** `DT_DayCycle.EI_ApplySphere` searches 6 km around itself once a second with `UVictoryCore::ServerOctreeOverlapActorsClass`, then skips the wild creatures in Blueprint. It took 15 to 35 ms. When the search only returns players and tames it takes under 0.5 ms, and the same ones are charged.
 - **Bee queens:** `Bee_Queen_Character_BP_C.Init` searches all tree parts within 120 m for a hive spot, 9 to 13 ms on average and up to 39 ms. Looking within 40 m first took 3.7 ms on average. Just as many queens found a place.
-
-## What I haven't solved
-
-- **Saving:** Every save stops the server for 0.3 to 0.7 s on the Island and 0.6 to 0.8 s on Dragontopia. I haven't touched saving at all.
-- **Removing a physics body:** `FChaosEngineInterface::ReleaseActor` sometimes takes 17 to 53 ms, about once a minute, and up to 300 ms after teleports. The game thread is busy that whole time, so it isn't waiting for a lock. I don't know yet which step inside it is the slow one, so if anyone recognizes it, please tell me.
-- **Teleporting far:** On Dragontopia this still causes ticks of several hundred ms. Part of that is my own test tool doing the teleport, and most of the rest is waiting for the pieces of map around the player.
-- **`-StasisKeepControllers`:** I tried this launch option on the Island and the average tick went from 24 to 185 ms, with 3 simulated players flying around and the faster sorting on. I'd leave it off on a full map.
 
 ## How it was measured
 

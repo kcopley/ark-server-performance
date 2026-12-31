@@ -4,7 +4,7 @@ Server plugin for ARK: Survival Ascended that makes ticks shorter and hitches sm
 
 It's a set of separate features. Each one can be turned off. Each has its own file in `src/features`, except that SpreadDeleting and SpreadSearch share `SpreadCleanup.cpp`.
 
-This is an early draft. It has only been run with scripted players on a test server. See [What isn't tested](#what-isnt-tested) and make a backup before you try it.
+This is an early test release. It has only been run with scripted players on a test server. See [What isn't tested](#what-isnt-tested) and make a backup before you try it.
 
 Disclosure: I do use Claude Code in my development.
 

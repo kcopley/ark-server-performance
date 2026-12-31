@@ -5,15 +5,6 @@
 namespace
 {
     std::atomic<DWORD> g_game_thread = 0; // other threads ask too
-
-    // The other plugin's name, or empty if the claim is ours now.
-    std::string TakeClaim(const char* claim)
-    {
-        char owner[128] = "";
-        if (GetEnvironmentVariableA(claim, owner, sizeof(owner)) != 0 && std::string(owner) != PROJECT_NAME) return owner;
-        SetEnvironmentVariableA(claim, PROJECT_NAME);
-        return "";
-    }
 }
 
 bool InstallHook(Hook& hook)
@@ -63,20 +54,35 @@ GameNames::List Feature::AllNames()
     return list;
 }
 
+bool Feature::TakeClaim(std::string& other)
+{
+    char owner[128] = "";
+    if (GetEnvironmentVariableA(Claim, owner, sizeof(owner)) != 0 && std::string(owner) != PROJECT_NAME)
+    {
+        other = owner;
+        return false;
+    }
+    m_claimed = SetEnvironmentVariableA(Claim, PROJECT_NAME) != 0;
+    return true;
+}
+
+void Feature::DropClaim()
+{
+    if (std::exchange(m_claimed, false)) SetEnvironmentVariableA(Claim, nullptr);
+}
+
 void Feature::Start()
 {
     if (!Wanted) return;
     WhyOff.clear();
-    bool claimed = false;
     std::vector<Hook*> installed; // another feature may have put in some of the same ones already
     try
     {
         const GameNames::List names = AllNames();
-        if (const std::string missing = GameNames::FirstMissing(names); !missing.empty()) WhyOff = missing + " not found, probably an ARK update";
-        else if (const std::string other = TakeClaim(Claim); !other.empty()) WhyOff = other + " is already doing this";
+        if (const std::string missing = GameNames::FirstMissing(names); !missing.empty()) WhyOff = missing + " isn't in the names AsaApi downloaded. An ARK update may have removed it, or the names come from another source than AsaApi's own";
+        else if (std::string other; !TakeClaim(other)) WhyOff = other + " is already doing this";
         else
         {
-            claimed = true;
             GameNames::LookUp(names);
             WhyOff = Prepare();
             for (Hook& hook : Hooks())
@@ -92,7 +98,7 @@ void Feature::Start()
     if (!WhyOff.empty())
     {
         for (Hook* hook : installed) RemoveHook(*hook);
-        if (claimed) SetEnvironmentVariableA(Claim, nullptr);
+        DropClaim();
         Log::GetLog()->error("{} is off: {}", Name, WhyOff);
         return;
     }
@@ -109,7 +115,7 @@ void Feature::Stop()
         try { if (UWorld* world = AsaApi::GetApiUtils().GetWorld()) BeginTick(world); } catch (...) {}
     Ready = false;
     for (Hook& hook : Hooks()) RemoveHook(hook);
-    SetEnvironmentVariableA(Claim, nullptr);
+    DropClaim();
 }
 
 void Feature::Fail(const std::string& why)

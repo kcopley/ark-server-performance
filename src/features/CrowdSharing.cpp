@@ -2,18 +2,23 @@
 //
 // What ARK does
 //   When more than 256 creatures move in a tick, it splits the area they're in into 16 to 625 squares and moves the
-//   squares on several CPU cores. It does that in four rounds, so that two neighbouring squares never run together.
+//   squares on several CPU cores, if they are spread over at least 750 m. It does that in four rounds, to keep two
+//   neighbouring squares from running together. One at the far edge can still end up in the wrong square.
 //   Creatures gather around players, so most of them end up in a few squares, and the game thread waits for those.
 //
 // What this changes
 //   The creatures are grouped into crowds instead: any two closer than 50 m are in the same crowd, directly or through
-//   others. Each crowd is one job, unless there are more than MaxCores. All jobs run in the first round. ARK's own code still does the moving.
-//   It starts from more than 64 moves instead of 256 (FromMoves). MaxCores puts the crowds into that many jobs, so no more cores than that are used at once.
+//   others. Their size and how far they can get in this tick are added to that, and a creature is always in one crowd with
+//   what carries it. Each crowd is one job, unless there are more than MaxCores. All jobs run in the first round. ARK's own
+//   code still does the moving.
+//   It starts from more than 128 moves instead of 256 (FromMoves). MaxCores puts the crowds into that many jobs, so no more cores than that are used at once.
 //
 // Side effects
 //   Uses more CPU time in total, on the other cores.
 //   More creatures move at the same moment than in ARK's way, but never two that are within 50 m of each other.
-//   A mod whose creatures use shared data while they move could already go wrong with ARK's sharing. This makes it likelier.
+//   With 129 to 256 moves, ARK would have used one core. Most of what a move does to others waits until all are done, but
+//   what happens when two creatures bump into each other doesn't, and that can run a mod's code. A mod or plugin that can't
+//   have that on another core could already go wrong with ARK's sharing. This makes it likelier.
 //
 // ARK functions hooked
 //   UDeferredMovementContext::Process                  one tick's moves
@@ -21,13 +26,13 @@
 //   This depends on how those two work inside. It stays off unless they are byte for byte the ones it was made for.
 
 #include "Features.h"
+#include "Crowds.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <map>
-#include <tuple>
+#include <unordered_map>
 
 namespace
 {
@@ -35,7 +40,7 @@ namespace
     constexpr Limits kFrom = { 32.0, 256.0 };      // moves
     constexpr Limits kCores = { 0.0, 64.0 };       // 0 is no limit
     constexpr double kNormalDistance = 50.0;
-    constexpr int kArksFrom = 256, kNormalFrom = 64;
+    constexpr int kArksFrom = 256, kNormalFrom = 128;
     constexpr int kNormalCores = 6;
 
     // ARK's own data. A move's number is its place in the list of all moves.
@@ -45,7 +50,10 @@ namespace
     constexpr int kFewestSquares = 16, kMostSquares = 625; // ARK makes 4 x 4 to 25 x 25
     constexpr int kRounds = 4;
     constexpr int kMoveSize = 16;       // bytes. A move starts with a weak pointer to what moves
+    constexpr int kSecondsOffset = 12;  // in a move: how long it is, with the ticks it was left out
     constexpr int kPositionOffset = 32; // in a transform, after the rotation
+    constexpr int kRadiusOffset = 48;   // in a component's bounds, after the middle and the box
+    constexpr int kMostParts = 32;      // to look through, from a part to what it hangs from in the end
     constexpr int kMostRefused = 1000;  // after so many, something is wrong and not just rare
 
     double g_config_distance = kNormalDistance, g_distance = kNormalDistance; // m
@@ -54,7 +62,8 @@ namespace
     int g_from = kArksFrom;            // what is in ARK's code now
     bool g_from_failed = false;
     void* g_from_at = nullptr;         // where in ARK's code it is
-    int g_updated_offset = -1, g_transform_offset = -1;
+    int g_updated_offset = -1, g_transform_offset = -1, g_owner_offset = -1, g_velocity_offset = -1, g_bounds_offset = -1, g_parent_offset = -1;
+    int g_base_offset = -1, g_base_part_offset = -1; // what a creature stands on, and the part of it
 
     DWORD g_thread = 0;                // the thread inside Process, 0 when none is
     int g_round = 0;                   // which of the four, in this Process
@@ -83,50 +92,6 @@ namespace
         VirtualProtect(g_from_at, sizeof(from), old, &old);
         FlushInstructionCache(GetCurrentProcess(), g_from_at, sizeof(from));
         g_from = from;
-    }
-
-    // Follows the links in a crowd to the one creature that stands for all of it, and shortens them on the way.
-    int FindHead(std::vector<int>& head, int i)
-    {
-        while (head[i] != i) i = head[i] = head[head[i]];
-        return i;
-    }
-
-    // For each creature, the number of the one that stands for its whole crowd. Seen from above, distance in cm.
-    // Only creatures in the same or a touching square of that size are compared, so many players don't make it slow.
-    std::vector<int> FindCrowds(const std::vector<FVector>& positions, double distance)
-    {
-        const int count = static_cast<int>(positions.size());
-        std::vector<int> head(count); // everyone starts as a crowd of one
-        for (int i = 0; i < count; ++i) head[i] = i;
-
-        struct Place { long long X, Y; int Who; };
-        std::vector<Place> places(count);
-        for (int i = 0; i < count; ++i)
-            places[i] = { static_cast<long long>(std::floor(positions[i].X / distance)), static_cast<long long>(std::floor(positions[i].Y / distance)), i };
-        const auto before = [](const Place& a, const Place& b) { return std::tie(a.X, a.Y) < std::tie(b.X, b.Y); };
-        std::sort(places.begin(), places.end(), before);
-
-        for (int i = 0; i < count; ++i)
-        {
-            const Place& place = places[i];
-            // Joins it with the creatures close to it, from place j on, in column x up to row last_y
-            const auto join = [&](std::size_t j, long long x, long long last_y)
-            {
-                for (; j < places.size() && places[j].X == x && places[j].Y <= last_y; ++j)
-                {
-                    const FVector &a = positions[place.Who], &b = positions[places[j].Who];
-                    const double dx = a.X - b.X, dy = a.Y - b.Y;
-                    if (dx * dx + dy * dy < distance * distance) head[FindHead(head, place.Who)] = FindHead(head, places[j].Who);
-                }
-            };
-            // Only the squares after its own, because the ones before it have already looked at this one
-            join(i + 1, place.X, place.Y + 1);
-            const Place next_column{ place.X + 1, place.Y - 1, 0 };
-            join(std::lower_bound(places.begin(), places.end(), next_column, before) - places.begin(), place.X + 1, place.Y + 1);
-        }
-        for (int i = 0; i < count; ++i) head[i] = FindHead(head, i);
-        return head;
     }
 
     // Step 1: collects the numbers of all moves from ARK's squares, and checks that everything looks as expected.
@@ -165,52 +130,51 @@ namespace
         return in_rounds == move_numbers.size() && !move_numbers.empty() ? true : Refuse("rounds that don't add up");
     }
 
-    // Step 2: where each of them is.
-    bool ReadPositions(const EngineArray& moves, const std::vector<int>& move_numbers, std::vector<FVector>& positions)
+    // The nearest mover this part belongs to or hangs from, other than the one that asks. -1 if there is none
+    int CarrierOf(const void* part, const std::unordered_map<const void*, int>& by_body, int asks)
     {
-        for (const int number : move_numbers)
-        {
-            const auto* weak = reinterpret_cast<const TWeakObjectPtr<UObject>*>(static_cast<const char*>(moves.Data) + number * kMoveSize);
-            const UObject* movement = const_cast<TWeakObjectPtr<UObject>*>(weak)->Get();
-            if (!movement) return Refuse("a creature that is gone");
-            const void* body = ReadAt<const void*>(movement, g_updated_offset);
-            if (!body) return Refuse("a creature without a body");
-            positions.push_back(ReadAt<FVector>(body, g_transform_offset + kPositionOffset));
-        }
-        return true;
+        for (int i = 0; part && i < kMostParts; ++i, part = ReadAt<const void*>(part, g_parent_offset))
+            if (const auto found = by_body.find(part); found != by_body.end() && found->second != asks) return found->second;
+        return -1;
     }
 
-    // Step 3: one job per crowd, the biggest first so that no core is left with a big one at the end.
-    void MakeJobs(const std::vector<int>& move_numbers, const std::vector<FVector>& positions, int most)
+    // Step 2: where each of them is, how far it reaches, and what it stands on.
+    bool ReadMovers(const EngineArray& moves, const std::vector<int>& move_numbers, std::vector<Crowds::Mover>& movers)
     {
-        const std::vector<int> head = FindCrowds(positions, g_distance * 100.0);
-        std::map<int, std::vector<int>> crowds;
-        for (std::size_t i = 0; i < move_numbers.size(); ++i) crowds[head[i]].push_back(move_numbers[i]);
-        g_jobs.clear();
-        for (auto& [i, crowd] : crowds) g_jobs.push_back(std::move(crowd));
-        const auto bigger = [](const std::vector<int>& a, const std::vector<int>& b) { return a.size() > b.size(); };
-        std::sort(g_jobs.begin(), g_jobs.end(), bigger);
-        if (g_jobs.size() <= static_cast<std::size_t>(most)) return;
-        // Too many: each crowd left over joins the job that has the least to do. That's safe, because one job is always
-        // run by one thread. It costs little time, because the others have to wait for the biggest crowd anyway.
-        for (std::size_t i = most; i < g_jobs.size(); ++i)
+        std::unordered_map<const void*, int> by_body;
+        struct Parts { const void *Body, *Base; };
+        std::vector<Parts> parts;
+        for (const int number : move_numbers)
         {
-            const auto smaller = [](const std::vector<int>& a, const std::vector<int>& b) { return a.size() < b.size(); };
-            std::vector<int>& least = *std::min_element(g_jobs.begin(), g_jobs.begin() + most, smaller);
-            least.insert(least.end(), g_jobs[i].begin(), g_jobs[i].end());
+            const char* const move = static_cast<const char*>(moves.Data) + static_cast<std::size_t>(number) * kMoveSize;
+            const UObject* movement = const_cast<TWeakObjectPtr<UObject>*>(reinterpret_cast<const TWeakObjectPtr<UObject>*>(move))->Get();
+            if (!movement) return Refuse("a creature that is gone");
+            const void* body = ReadAt<const void*>(movement, g_updated_offset);
+            const void* creature = ReadAt<const void*>(movement, g_owner_offset);
+            if (!body || !creature) return Refuse("a creature without a body");
+            const FVector at = ReadAt<FVector>(body, g_transform_offset + kPositionOffset), speed = ReadAt<FVector>(movement, g_velocity_offset);
+            const double reach = ReadAt<double>(body, g_bounds_offset + kRadiusOffset) + std::sqrt(speed.X * speed.X + speed.Y * speed.Y) * ReadAt<float>(move, kSecondsOffset);
+            if (!std::isfinite(at.X) || !std::isfinite(at.Y) || !std::isfinite(reach) || reach < 0.0) return Refuse("a creature's position, size or speed");
+            by_body.emplace(body, static_cast<int>(movers.size()));
+            parts.push_back({ body, ReadAt<const void*>(creature, g_base_offset + g_base_part_offset) });
+            movers.push_back({ at.X, at.Y, reach, number });
         }
-        g_jobs.resize(most);
-        std::sort(g_jobs.begin(), g_jobs.end(), bigger);
+        for (int i = 0; i < static_cast<int>(movers.size()); ++i)
+        {
+            movers[i].Carrier = CarrierOf(parts[i].Base, by_body, i);
+            if (movers[i].Carrier < 0) movers[i].Carrier = CarrierOf(parts[i].Body, by_body, i);
+        }
+        return true;
     }
 
     // Works out the jobs. False if something isn't as expected, and then this tick goes ARK's way.
     bool PlanJobs(const EngineArray* round, const EngineArray& moves)
     {
         std::vector<int> move_numbers;
-        std::vector<FVector> positions; // in the same order
-        if (!ReadMoves(round, moves, move_numbers) || !ReadPositions(moves, move_numbers, positions)) return false;
+        std::vector<Crowds::Mover> movers;
+        if (!ReadMoves(round, moves, move_numbers) || !ReadMovers(moves, move_numbers, movers)) return false;
         // Each job borrows one of ARK's squares, so there can't be more jobs than squares
-        MakeJobs(move_numbers, positions, g_cores > 0 ? (std::min)(g_cores, round[1].Num) : round[1].Num);
+        g_jobs = Crowds::Jobs(movers, g_distance * 100.0, g_cores > 0 ? (std::min)(g_cores, round[1].Num) : round[1].Num);
         g_lent.resize(g_jobs.size());
         g_lent_moves.resize(g_jobs.size());
         g_job_count += static_cast<long long>(g_jobs.size());
@@ -228,16 +192,58 @@ namespace
     }
 }
 
+namespace
+{
+    // The part after ~ in these two runs at the end of the scope, however it ends, like Dispose with "using" in C#
+
+    // Rounds only count while this exists. Any others are left alone
+    struct InsideProcess
+    {
+        InsideProcess()
+        {
+            g_round = 0;
+            g_ours = false;
+            g_thread = GetCurrentThreadId();
+        }
+        ~InsideProcess() { g_thread = 0; g_ours = false; }
+        InsideProcess(const InsideProcess&) = delete;
+        InsideProcess& operator=(const InsideProcess&) = delete;
+    };
+
+    // ARK's squares and its list of them hold our jobs while this exists. PlanJobs has made room for all of them
+    struct LentSquares
+    {
+        explicit LentSquares(EngineArray& round) : Round(round), First(static_cast<Square*>((&round)[1].Data)), Jobs(static_cast<int>(g_jobs.size()))
+        {
+            for (int i = 0; i < Jobs; ++i)
+            {
+                g_lent[i] = First + i;
+                const int size = static_cast<int>(g_jobs[i].size());
+                g_lent_moves[i] = std::exchange(First[i].Moves, EngineArray{ g_jobs[i].data(), size, size });
+            }
+            ArksRound = std::exchange(Round, EngineArray{ g_lent.data(), Jobs, Jobs });
+        }
+        ~LentSquares()
+        {
+            Round = ArksRound;
+            for (int i = 0; i < Jobs; ++i) First[i].Moves = g_lent_moves[i];
+        }
+        LentSquares(const LentSquares&) = delete;
+        LentSquares& operator=(const LentSquares&) = delete;
+        EngineArray& Round;
+        EngineArray ArksRound{};
+        Square* First;
+        int Jobs;
+    };
+}
+
 DECLARE_HOOK(Crowd_Process, void, void*, float);
 void Hook_Crowd_Process(void* _this, float delta)
 {
-    const bool on = CrowdSharingFeature().On;
-    if (OnGameThread()) SetFrom(on ? g_from_wanted : kArksFrom);
-    g_round = 0;
-    g_ours = false;
-    g_thread = GetCurrentThreadId();
+    if (!OnGameThread()) return Crowd_Process_original(_this, delta);
+    SetFrom(CrowdSharingFeature().On ? g_from_wanted : kArksFrom);
+    const InsideProcess inside;
     Crowd_Process_original(_this, delta);
-    g_thread = 0; // rounds from anywhere else are left alone
 }
 
 DECLARE_HOOK(Crowd_ParallelFor, void, void*, int, void*);
@@ -250,9 +256,9 @@ void Hook_Crowd_ParallelFor(void* _this, int count, void* job)
     // and this round's list of squares. The next value is 0 in the build this was made for
     void* const* held = static_cast<void* const*>(job) + 2;
     auto* const round = static_cast<EngineArray*>(held[2]);
-    if (round_no == 0 && held[1] && round && !held[3])
+    if (round_no == 0)
     {
-        try { g_ours = PlanJobs(round, **static_cast<EngineArray* const*>(held[1])); }
+        try { g_ours = held[1] && round && !held[3] ? PlanJobs(round, **static_cast<EngineArray* const*>(held[1])) : Refuse("what a round holds"); }
         catch (...) { g_ours = Refuse("an error in this plugin"); }
         if (g_ours) ++g_shared_ticks;
         else if (g_refused >= kMostRefused && g_refused > g_shared_ticks)
@@ -261,19 +267,8 @@ void Hook_Crowd_ParallelFor(void* _this, int count, void* job)
     if (!g_ours || round_no >= kRounds) return Crowd_ParallelFor_original(_this, count, job);
     if (round_no > 0) return; // everything has moved in the first round
 
-    // ARK's squares and its list of them are lent to our jobs for the length of this call
-    const int jobs = static_cast<int>(g_jobs.size());
-    auto* const first = static_cast<Square*>(round[1].Data);
-    for (int i = 0; i < jobs; ++i)
-    {
-        g_lent[i] = first + i;
-        const int size = static_cast<int>(g_jobs[i].size());
-        g_lent_moves[i] = std::exchange(first[i].Moves, EngineArray{ g_jobs[i].data(), size, size });
-    }
-    const EngineArray arks_round = std::exchange(*round, EngineArray{ g_lent.data(), jobs, jobs });
-    Crowd_ParallelFor_original(_this, jobs, job);
-    *round = arks_round;
-    for (int i = 0; i < jobs; ++i) first[i].Moves = g_lent_moves[i];
+    const LentSquares lent(*round);
+    Crowd_ParallelFor_original(_this, lent.Jobs, job);
 }
 
 namespace
@@ -292,14 +287,24 @@ namespace
         {
             g_config_distance = block.Number("DistanceMeters", kNormalDistance, kDistance);
             g_config_from = static_cast<int>(block.Number("FromMoves", kNormalFrom, kFrom));
+            if (g_config_from < kNormalFrom)
+                Log::GetLog()->info("CrowdSharing: FromMoves is {} in config.json. {} or more is safer with creature mods or many mods", g_config_from, kNormalFrom);
             g_config_cores = static_cast<int>(std::ceil(block.Number("MaxCores", kNormalCores, kCores)));
         }
-        GameNames::List Needs() const override { return { { "UMovementComponent.UpdatedComponent", "USceneComponent.ComponentToWorld", "FWeakObjectPtr.Get(bool)" } }; }
+        GameNames::List Needs() const override { return { { "UMovementComponent.UpdatedComponent", "UMovementComponent.Velocity", "UCharacterMovementComponent.CharacterOwner", "USceneComponent.ComponentToWorld",
+                                                              "USceneComponent.Bounds", "USceneComponent.AttachParent", "ACharacter.BasedMovement", "FBasedMovementInfo.MovementBase", "FWeakObjectPtr.Get(bool)" } }; }
         std::span<Hook> Hooks() override { return g_hooks; }
         std::string Prepare() override
         {
             g_updated_offset = GameNames::FieldOffset("UMovementComponent.UpdatedComponent");
+            g_velocity_offset = GameNames::FieldOffset("UMovementComponent.Velocity");
+            g_owner_offset = GameNames::FieldOffset("UCharacterMovementComponent.CharacterOwner");
             g_transform_offset = GameNames::FieldOffset("USceneComponent.ComponentToWorld");
+            g_bounds_offset = GameNames::FieldOffset("USceneComponent.Bounds");
+            g_parent_offset = GameNames::FieldOffset("USceneComponent.AttachParent");
+            g_base_offset = GameNames::FieldOffset("ACharacter.BasedMovement");
+            g_base_part_offset = GameNames::FieldOffset("FBasedMovementInfo.MovementBase");
+            if (g_velocity_offset <= 0 || g_owner_offset <= 0 || g_bounds_offset <= 0 || g_parent_offset <= 0 || g_base_offset <= 0 || g_base_part_offset <= 0) return "something it needs wasn't found";
             auto* process = static_cast<char*>(GetAddress(g_hooks[0].Function));
             const auto* parallel_for = static_cast<const char*>(GetAddress(g_hooks[1].Function));
             if (!process || !parallel_for || g_updated_offset <= 0 || g_transform_offset <= 0) return "something it needs wasn't found";
@@ -320,7 +325,7 @@ namespace
             g_distance = g_config_distance;
             g_from_wanted = g_config_from;
             g_cores = g_config_cores;
-            if (!on && !g_thread) SetFrom(kArksFrom); // in the middle of Process, the next one does it
+            if (!on && !g_thread && OnGameThread()) SetFrom(kArksFrom); // in the middle of Process, the next one does it
         }
         std::string SetValue(double meters) override
         {

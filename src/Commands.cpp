@@ -42,6 +42,7 @@ namespace
             if (command == feature->Command)
             {
                 const std::string wrong = value.empty() ? "" : Change(*feature, value);
+                if (!value.empty()) Log::GetLog()->info("{} {} {}: {}", kCommand, command, value, wrong.empty() ? "now " + feature->State() : wrong); // to see afterwards what was on
                 return wrong + Describe(*feature);
             }
             list += std::string(feature->Name) + " (" + feature->Command + "): " + feature->State() + "\n";

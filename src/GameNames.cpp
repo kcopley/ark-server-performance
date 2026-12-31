@@ -10,11 +10,11 @@
 namespace
 {
     constexpr const char* kTestedBuild = "27643206";
-    constexpr const char* kTestedHash = "76b352b36c6e2fded46e951daeab4ba3f0b3b15cce615e2c897e00060ddc6372"; // of that build's exe, as AsaApi writes it down
+    constexpr DWORD kTestedStamp = 0x3ddb8fdf, kTestedSize = 0xd52e000; // in the header of that build's exe
     constexpr std::size_t kLongestName = 400;
 
     std::unordered_set<std::string> g_missing;
-    std::string g_hash; // of the server's exe, or empty if AsaApi's cache doesn't say
+    bool g_unreadable = false; // AsaApi's cache
 
     // Removes the names found in one of AsaApi's cache files. Each record is a length, the name and a value.
     // False if the file can't be read.
@@ -39,10 +39,17 @@ namespace
         return true;
     }
 
-    void WarnIfOtherBuild(const nlohmann::json& key)
+    // Asks the running server itself. AsaApi's files can be from another build if something went wrong after an update
+    bool IsTestedBuild()
     {
-        g_hash = key.is_object() ? key.value("executable_hash", std::string()) : "";
-        if (!g_hash.empty() && g_hash != kTestedHash)
+        const char* const exe = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
+        const auto* header = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exe + reinterpret_cast<const IMAGE_DOS_HEADER*>(exe)->e_lfanew);
+        return header->FileHeader.TimeDateStamp == kTestedStamp && header->OptionalHeader.SizeOfImage == kTestedSize;
+    }
+
+    void WarnIfOtherBuild()
+    {
+        if (!IsTestedBuild())
             Log::GetLog()->warn("This was tested with ARK build {}, and the server runs another one. "
                                 "The plugin can't notice every change inside ARK, so test before you rely on it", kTestedBuild);
     }
@@ -54,7 +61,6 @@ namespace
         if (!file.is_open()) return false;
         // Older versions of AsaApi kept only a hash here, with the cache files next to it
         const nlohmann::json key = nlohmann::json::parse(file, nullptr, false);
-        WarnIfOtherBuild(key);
         const std::string folder = cache + (key.is_object() ? key.value("cache_directory", std::string()) : "") + "/";
 
         std::unordered_set<std::string> names(list.Names.begin(), list.Names.end()), flags(list.Flags.begin(), list.Flags.end());
@@ -77,21 +83,20 @@ namespace GameNames
     void Check(const List& list)
     {
         g_missing.clear();
-        g_hash.clear();
-        bool read = false;
-        try { read = ReadCache(list); }
+        WarnIfOtherBuild();
+        g_unreadable = true;
+        try { g_unreadable = !ReadCache(list); }
         catch (const std::exception&) {}
-        if (!read) Log::GetLog()->warn("Could not read AsaApi's cache, so names that are missing after an ARK update can't be found beforehand. If one is, AsaApi skips this plugin");
+        if (g_unreadable) Log::GetLog()->error("Everything stays off: could not read AsaApi's cache, so there's no telling whether an ARK update removed something this needs. "
+                                               "Asking for something that isn't there stops the server");
     }
 
     std::string WhyNotTested()
     {
-        if (g_hash == kTestedHash) return "";
-        const std::string build = kTestedBuild;
-        return g_hash.empty() ? "it only works on ARK build " + build + ", and which one this is couldn't be read from AsaApi's cache"
-                              : "it only works on ARK build " + build + ", so it needs a plugin update";
+        return IsTestedBuild() ? "" : std::string("it only works on ARK build ") + kTestedBuild + ", so it needs a plugin update";
     }
 
+    bool Unreadable() { return g_unreadable; }
     bool IsMissing(const std::string& name) { return g_missing.contains(name); }
 
     std::string FirstMissing(const List& list)

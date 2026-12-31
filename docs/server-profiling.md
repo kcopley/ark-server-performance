@@ -75,9 +75,11 @@ In findings 3, 5, 6, 7 and 9 the faster sorting was already on, so the percentag
 
 `UDeferredMovementContext::Process`, `FDeferredMovementThreadPool::ParallelFor`
 
-- **What happens:** With more than 256 moves in a tick, the area they're in is split into 4 x 4 to 25 x 25 squares, depending on the number of moves. The squares run on several cores in four rounds, so that neighbours never run together. Creatures gather around players, so most of the moves end up in a few squares and the game thread sits waiting for those. With 256 moves or fewer, one core does everything.
+- **What happens:** With more than 256 moves in a tick, spread over at least 750 m from corner to corner, the area they're in is split into 4 x 4 to 25 x 25 squares, depending on the number of moves. The squares run on several cores in four rounds, which is meant to keep neighbours from running together. Creatures gather around players, so most of the moves end up in a few squares and the game thread sits waiting for those. With 256 moves or fewer, one core does everything.
+- **Wrong squares at the edge:** The number of a square is only limited after the row and column are combined, not each on its own. A creature at the far edge of the area gets counted in a square on the other side. I think that's why I saw creatures as close as 32 m move on different cores at the same moment.
+- **Bumping:** Most of what a move does to others is saved with `AddPostMoveFunction` until all moves are done. `ConditionalPushEncroachedPawns` isn't. It calls `NotifyBumpedPawn` right away on the worker core, and that can run Blueprint events and buffs.
 - **Cost:** 6.0 ms of game thread time on Dragontopia with 8 players, where ARK's own sharing ran in some of the ticks. 3.5 ms with 4 players, where it never did.
-- **What I changed:** Creatures less than 50 m apart, directly or through others, form a crowd. Each crowd runs on one core, and all crowds run in one round. It starts above 64 moves and uses up to 6 cores. This balances out the threading to utilize them more evenly.
+- **What I changed:** Creatures less than 50 m apart, directly or through others, form a crowd. From v0.3.1 their size and speed are added to that, and riders are always in one crowd with what carries them. Each crowd runs on one core, and all crowds run in one round. It starts above 128 moves (64 up to v0.3) and uses up to 6 cores. This balances out the threading to utilize them more evenly.
 - **Result:** The time the game thread spends on moves:
 
 | 8 players, starting above 64 moves | Time |
@@ -98,7 +100,7 @@ I measured the 6-core row a bit later in the same session, when no limit gave 3.
 | Starting above 64 moves | 1.8 ms |
 
 - **CPU use:** With 8 players the whole server used 1.5 cores with ARK's way of moving creatures, and 1.7 with crowds and no limit. The plugin's other features were on in both.
-- **What I'd try in the game:** Split by distance between creatures instead of by square, and start at a lower number.
+- **What I'd try in the game:** Split by distance between creatures instead of by square, and start at a lower number. Also save the bumps until all moves are done, like the rest.
 
 ### 3. Unloading a piece of the map
 
@@ -114,11 +116,12 @@ I measured the 6-core row a bit later in the same session, when no limit gave 3.
 
 `TryCollectGarbage(EObjectFlags, bool)`, `IncrementalPurgeGarbage(bool, double)`
 
-- **What happens:** ARK asks for a full purge, so the search for unused objects and all the deleting happen in one tick.
-- **Cost:** About 190 to 410 ms on Dragontopia, about once a minute with players moving around. 3.8 to 5.1 s in a three-hour run on the Island with a clean-up every 12 minutes.
+- **What happens:** ARK asks for a full purge, so the search for unused objects and all the deleting happen in one tick. The full purge is a fixed `true` in two places, `UEngine::ConditionalCollectGarbage` and `UEngine::PerformGarbageCollectionAndCleanupActors`. The clean-ups that Unreal's level streaming asks for aren't full ones.
+- **Cost:** About 190 to 410 ms on Dragontopia, about once a minute with players moving around. 3.6 to 5.1 s in a three-hour run on the Island with a clean-up every 12 minutes.
 - **Why it's so often on Dragontopia:** Unreal also asks for one when 64 unloaded pieces of map are waiting (`s.ContinuouslyIncrementalGCWhileLevelsPendingPurge`). I tried 512, which gave fewer of them, but one took 1.3 s, so raising the number doesn't help by itself.
 - **What I changed:** The plugin asks for a clean-up without the full purge and gives the deleting 3 ms per tick, or up to 15 ms on a busy server. From v0.2, a clean-up that takes more than 20 seconds gets more time per tick until it's done, up to 25 ms. The search can be spread with Unreal's experimental `gc.AllowIncrementalReachability`. It was on for the results below, but it's off by default from v0.2.
 - **Result:** The slowest tick in a clean-up was 40 to 87 ms on Dragontopia. In a second three-hour run on the Island it was 102 to 210 ms and once 396 ms. I also had it clean up every 8 minutes instead of 12 in that run, so the spreading may not be the whole gain.
+- **With today's defaults:** The search still runs in one tick, because spreading it is off. In a three-hour run on the Island that took about 200 ms at first and 440 to 950 ms in the last half hour. I was rendering on the same PC, so that could be part of it.
 - **What I'd try in the game:** Spreading the deleting is the safe half and is already in the engine: ask for a clean-up without the full purge, and give `IncrementalPurgeGarbage` a small limit per tick. I'd be more careful with the spread search. It relies on `TObjectPtr` to notice pointers that change while it runs, so an object that is only moved into a raw pointer meanwhile could be deleted while it's still in use. I had 44 clean-ups in two long runs without a crash, but that doesn't rule it out. It does, however, have significant benefit to help avoid long ticks and had clear benefits to using both. I would also use a climbing queue system similar to the creature wake system to ensure that high-load servers can still properly clear out garbage. The plugin has one from v0.2.
 
 ### 5. Loading a piece of the map
@@ -129,7 +132,7 @@ I measured the 6-core row a bit later in the same session, when no limit gave 3.
 - **Cost:** 5 ms on average and up to 170 ms. After teleports up to 660 ms in one tick.
 - **What I changed:** Pieces more than 150 m from every player load in the background. Closer ones still block, so there is ground after a teleport. From v0.2, the server also waits for the rest of a piece if a player gets close while it's still loading.
 - **Result:** Ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. In about 420 teleports over 1 km, some of them with ARK's own loading, there was no ground under the player 4 times. At least one of those was with ARK's own loading, so I don't think it comes from this change. My scripted players can't fall, so I could only check that the ground was there.
-- **What I'd try in the game:** The same, plus a check for awake creatures and vehicles far from every player. They could reach a place before its ground is loaded.
+- **What I'd try in the game:** The same, plus a check for awake creatures and vehicles far from every player. They could reach a place before its ground is loaded. The same goes for creatures that wake up there.
 
 ### 6. Waking creatures
 
@@ -166,7 +169,7 @@ The shield belongs to the map. Bee queens are in the base game, but I only measu
 - **What happens:** When something with collision is removed, its physics body goes on a list. Once 60 seconds have passed since the last time, the next removal deletes everything on the list at once. Unloading pieces of the map fills it up quickly.
 - **Cost:** 150 to 383 ms in one tick on Dragontopia after teleports, with 250,000 to 560,000 bodies on the list. In ordinary play it was 12 to 44 ms, and once 125 ms in a round soon after teleports. It's only 5 to 14 ms on the Island, where the list stays much shorter.
 - **What I changed:** When there are 500 on the list, the next removal empties it. ARK's own code still does the deleting. The plugin only sets the time of the last one back to 0, so ARK thinks the 60 seconds are over. This is new in v0.3.
-- **Result:** Emptying the list took at most 2.1 ms at a time on both maps, apart from the first time after I switched it on, when everything already there had to go (up to 168 ms). So that one long part is gone, but other things still make long ticks after teleports. The longest ones were 0.6 to 0.9 s with and without it. It doesn't make the average tick shorter either. I switched it on and off every 10 seconds on Dragontopia, and the average was 23.6 ms with it and 23.5 ms without, which is within what I can measure (about 1 ms).
+- **Result:** Emptying the list took at most 2.1 ms at a time on both maps, apart from the first time after I switched it on, when everything already there had to go (up to 168 ms). So that one long part is gone, but other things still make long ticks after teleports. The longest ones were 0.6 to 0.9 s with and without it. In a three-hour run on the Island it emptied the list 2,106 times, at most 5.4 ms at a time. It doesn't make the average tick shorter either. I switched it on and off every 10 seconds on Dragontopia, and the average was 23.6 ms with it and 23.5 ms without, which is within what I can measure (about 1 ms).
 - **What I'd try in the game:** The same, since it's only one check. I'd look at one thing first: with 40 or more active physics bodies, the server also starts a task on another core when it empties the list, and I couldn't find where it waits for that. There were no active ones on my server, so it never came up, but emptying the list more often would make it matter more.
 
 ## How it was measured

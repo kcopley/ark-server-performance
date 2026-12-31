@@ -3,12 +3,32 @@
 #include "API/ARK/Ark.h"
 
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <fstream>
+
+namespace
+{
+    bool SameName(const std::string& a, const std::string& b)
+    {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
+    }
+
+    // Capitals don't matter, because a feature that stays on over one is worse. One that is spelled right comes first
+    nlohmann::json::const_iterator FindName(const nlohmann::json& in, const std::string& name)
+    {
+        const auto exact = in.find(name);
+        if (exact != in.end()) return exact;
+        for (auto at = in.begin(); at != in.end(); ++at)
+            if (SameName(at.key(), name)) return at;
+        return in.end();
+    }
+}
 
 const nlohmann::json* ConfigBlock::Find(const char* setting) const
 {
     m_known.push_back(setting);
-    const auto found = m_json.find(setting);
+    const auto found = FindName(m_json, setting);
     return found == m_json.end() ? nullptr : &*found;
 }
 
@@ -38,21 +58,29 @@ bool ConfigBlock::YesNo(const char* setting, bool normal) const
 void ConfigBlock::WarnAboutUnknown() const
 {
     for (const auto& [key, value] : m_json.items())
-        if (std::find(m_known.begin(), m_known.end(), key) == m_known.end())
-            Log::GetLog()->warn("config.json: {} in {} isn't a setting, so it does nothing. Check the spelling and the capitals", key, m_name);
+        if (std::none_of(m_known.begin(), m_known.end(), [&](const std::string& known) { return SameName(known, key); }))
+            Log::GetLog()->warn("config.json: {} in {} isn't a setting, so it does nothing. Check the spelling", key, m_name);
 }
 
 void Config::Load()
 {
-    std::ifstream file(AsaApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/" + PROJECT_NAME + "/config.json");
+    const std::string path = AsaApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/" + PROJECT_NAME + "/config.json";
+    std::ifstream file(path);
     if (!file.is_open())
     {
+        std::error_code error;
+        if (std::filesystem::exists(path, error) || error)
+        {
+            m_broken = true; // see below
+            Log::GetLog()->error("Could not open config.json, everything stays off. Another program may be using it, or the server isn't allowed to read it");
+            return;
+        }
         Log::GetLog()->warn("config.json not found, using the defaults");
         return;
     }
     try
     {
-        nlohmann::json json = nlohmann::json::parse(file); // unlike >>, this also fails on text after the end
+        nlohmann::json json = nlohmann::json::parse(file, nullptr, true, true); // comments are fine. Unlike >>, this also fails on text after the end
         if (!json.is_object()) throw std::runtime_error("it isn't a JSON object");
         m_json = std::move(json);
     }
@@ -66,7 +94,7 @@ void Config::Load()
 
 ConfigBlock Config::Block(const std::string& name) const
 {
-    const auto found = m_json.find(name);
+    const auto found = FindName(m_json, name);
     if (found == m_json.end()) return { name, nlohmann::json::object() };
     if (found->is_object()) return { name, *found };
     Log::GetLog()->error("config.json: {} must be a block in {{ }}, so the feature stays off", name);
@@ -76,6 +104,6 @@ ConfigBlock Config::Block(const std::string& name) const
 void Config::WarnAboutUnknown(const std::vector<std::string>& features) const
 {
     for (const auto& [name, block] : m_json.items())
-        if (name != "ReadMe" && std::find(features.begin(), features.end(), name) == features.end())
+        if (!SameName(name, "ReadMe") && std::none_of(features.begin(), features.end(), [&](const std::string& feature) { return SameName(feature, name); }))
             Log::GetLog()->warn("config.json: {} isn't one of the features, so it does nothing. Check the spelling. A feature without a block uses its defaults", name);
 }

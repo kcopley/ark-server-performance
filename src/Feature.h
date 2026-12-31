@@ -62,7 +62,7 @@ public:
     // claim: an environment variable that holds the name of the plugin doing this, so two plugins never do it at once.
     Feature(const char* name, const char* command, const char* claim, bool on_by_default)
         : Name(name), Command(command), Claim(claim), OnByDefault(on_by_default) {}
-    virtual ~Feature() = default;
+    virtual ~Feature() { DropClaim(); } // also runs when the dll goes without Plugin_Unload, after a failed start
     Feature(const Feature&) = delete;
     Feature& operator=(const Feature&) = delete;
 
@@ -95,6 +95,11 @@ public:
     bool On = false;
     bool Threw = false;  // an exception in BeginTick or EndTick has been logged
     std::string WhyOff;
+
+private:
+    bool TakeClaim(std::string& other); // false if another plugin has it, and which
+    void DropClaim();
+    bool m_claimed = false;
 
 protected:
     virtual void ReadConfig(const ConfigBlock&) {}

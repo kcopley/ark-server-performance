@@ -12,7 +12,7 @@
 // Side effects
 //   A stasised creature that a mod moves some other way can show up in its new place up to 30 ticks late.
 //   If the list doesn't look the way we know it, this turns itself off.
-//   A hidden creature that's destroyed can stay in the list for up to 30 ticks. Those are taken out before ARK sees the whole list.
+//   A hidden creature that's destroyed can stay in the list for up to 30 ticks. Those are taken out before ARK sorts.
 //
 // ARK functions hooked
 //   UShooterReplicationGraph::ServerReplicateActors                             the start and end of sending
@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <intrin.h>
 #include <unordered_map>
 #include <utility>
@@ -60,6 +61,8 @@ namespace
     constexpr Limits kEvery = { 2.0, 60.0 }; // ticks
     constexpr int kNormalInterval = 30;
     constexpr const char* kIsAlive = "FWeakObjectPtr.IsValid()";
+    constexpr const char* kRemove = "UReplicationGraphNode_GridSpatialization2D.RemoveActorInternal_Dynamic(FNewReplicatedActorInfo&)";
+    constexpr int kRemoveSlot = 0x360 / 8; // of kRemove in the grid's virtual functions, in ARK build 27643206
     constexpr int kMinActors = 500; // not worth it below this
 
     int g_config_interval = kNormalInterval;
@@ -74,9 +77,12 @@ namespace
 
     std::vector<const void*> g_checked_grids; // grids that passed the layout check
     std::vector<const void*> g_hidden_grids;  // grids where entries were hidden, so dead ones may be left. Kept when this is turned off
+    long long g_tick_number = 0;              // never set back
+    std::unordered_map<const void*, long long> g_last_sort; // per grid: g_tick_number at its last sort
     std::unordered_map<const void*, std::vector<unsigned char>> g_was_stasised; // per grid: was this entry in stasis last time
-    std::vector<u32> g_saved_bits, g_shown_bits, g_dead_bits;
+    std::vector<u32> g_saved_bits, g_shown_bits, g_dead_bits, g_free_bits; // all the same size, see MakeRoom
     bool (*g_is_alive)(const void* weak) = nullptr; // ARK's FWeakObjectPtr::IsValid
+    void (*g_remove)(void* grid, const void* info) = nullptr; // ARK's own, takes one actor out of the list and the grid
 
     const FChunkedFixedUObjectArray& Objects() { return GetNativeDataPointerField<const FUObjectArray*>("Global.GUObjectArray")->ObjObjects; }
     void Disable(const std::string& why);
@@ -92,6 +98,7 @@ namespace
     bool g_sort_all = false;         // set is full, sort everything
     bool g_sorted_this_tick = false; // new ones have to wait for the next tick
     std::vector<const void*> g_marked_late;
+    bool g_sort_all_next = false;    // no memory for that list
 
     std::size_t SlotOf(const void* actor) { return (reinterpret_cast<std::uintptr_t>(actor) >> 4) * 0x9E3779B97F4A7C15ull >> (64 - kMarkedBits); }
 
@@ -99,7 +106,9 @@ namespace
     {
         if (!actor || g_interval <= 1) return;
         // Another grid may still sort this tick, so it goes in both lists
-        if (g_sorted_this_tick) g_marked_late.push_back(actor);
+        if (g_sorted_this_tick)
+            try { g_marked_late.push_back(actor); }
+            catch (...) { g_sort_all_next = true; } // an exception that leaves a hook ends the server
         if (g_sort_all) return;
         std::size_t slot = SlotOf(actor);
         while (g_marked[slot] && g_marked[slot] != actor) slot = (slot + 1) % kMarkedSlots;
@@ -286,8 +295,9 @@ namespace
                 return;
             }
             // Entries were removed during the call. Restoring the old bits would bring them back.
-            std::vector<u32> chain(static_cast<std::size_t>(NumWords(It.Num)));
-            if (BitsFromFreeList(It, chain.data())) std::copy(chain.begin(), chain.end(), bits);
+            // Nothing here may need memory, because an exception in this part would end the server.
+            const int words = NumWords(It.Num);
+            if (static_cast<std::size_t>(words) <= g_free_bits.size() && BitsFromFreeList(It, g_free_bits.data())) std::copy_n(g_free_bits.data(), words, bits);
             else
             {
                 Broken = true;
@@ -311,9 +321,11 @@ namespace
     {
         const std::size_t words = static_cast<std::size_t>(NumWords(map.Num));
         if (g_saved_bits.size() >= words) return;
-        g_saved_bits.resize(words * 2);
+        // g_saved_bits last, because its size says whether all of them have room
+        g_free_bits.resize(words * 2);
         g_shown_bits.resize(words * 2);
         g_dead_bits.resize(words * 2);
+        g_saved_bits.resize(words * 2);
     }
 
     // Before ARK sorts: checks the list once per grid, picks the entries that need it, and hides the rest.
@@ -322,7 +334,9 @@ namespace
         g_sorted_this_tick = true;
         if (g_interval <= 1) return false;
         ActorMap& map = *reinterpret_cast<ActorMap*>(static_cast<char*>(grid) + g_map_offset);
-        if (g_sort_all || ReadAt<unsigned char>(grid, g_rebuild_offset) || map.Num < kMinActors)
+        // Another plugin can leave out sorts. Then creatures that woke up in between aren't known here, so ARK sorts everything
+        const bool missed_one = std::exchange(g_last_sort[grid], g_tick_number) != g_tick_number - 1;
+        if (missed_one || g_sort_all || ReadAt<unsigned char>(grid, g_rebuild_offset) || map.Num < kMinActors)
         {
             g_was_stasised.erase(grid);
             return false;
@@ -333,6 +347,11 @@ namespace
             if (const char* wrong = ValidateLayout(map, Objects(), scratch))
             {
                 Disable(std::string("unexpected actor map layout, ") + wrong);
+                return false;
+            }
+            if (ReadAt<const void* const*>(grid, 0)[kRemoveSlot] != reinterpret_cast<const void*>(g_remove))
+            {
+                Disable("the grid takes actors out in an unknown way");
                 return false;
             }
             g_checked_grids.push_back(grid);
@@ -359,17 +378,20 @@ namespace
 {
     // ARK normally drops an actor that's gone within a tick. Hidden ones can stay for up to g_interval ticks, and when ARK
     // rebuilds the whole grid it looks at the actor's memory before it checks whether the actor is still there.
-    // So this lets ARK see only the ones in g_dead_bits first, with no rebuild due. It takes them out of the list.
+    // So the ones in g_dead_bits are taken out first, with the function that ARK's own sort ends with. Letting ARK sort only
+    // those isn't safe: it can still start a rebuild in the middle, for an actor outside the grid.
     void DropDead(void* grid)
     {
         ActorMap& map = *reinterpret_cast<ActorMap*>(static_cast<char*>(grid) + g_map_offset);
-        auto& rebuild = *reinterpret_cast<unsigned char*>(static_cast<char*>(grid) + g_rebuild_offset);
-        const unsigned char due = std::exchange(rebuild, static_cast<unsigned char>(0));
+        // Taking one out only frees its own slot, the others stay where they are
+        for (int i = 0; i < map.Num; ++i)
         {
-            const ScopedHiddenEntries hidden(map, g_dead_bits);
-            Sorting_PrepareForReplication_original(grid);
+            if (!(g_dead_bits[i / 32] >> (i % 32) & 1u)) continue;
+            // A copy, like ARK makes, because the entry is gone before the function ends
+            alignas(8) char info[sizeof(ActorEntry::Info)];
+            std::memcpy(info, reinterpret_cast<const ActorEntry*>(map.Data)[i].Info, sizeof(info));
+            g_remove(grid, info);
         }
-        rebuild |= due;
         ++g_drops;
     }
 
@@ -433,6 +455,7 @@ namespace
         ClearMarked();
         const std::vector<const void*> late = std::exchange(g_marked_late, {});
         for (const void* actor : late) MarkForSort(actor);
+        if (std::exchange(g_sort_all_next, false)) g_sort_all = true;
     }
 }
 
@@ -441,6 +464,7 @@ int Hook_Sorting_ServerReplicateActors(void* _this, float delta)
 {
     if (g_interval > 1) g_turn = (g_turn + 1) % g_interval;
     ++g_ticks;
+    ++g_tick_number;
     g_in_replication = true;
     const int sent = Sorting_ServerReplicateActors_original(_this, delta);
     g_in_replication = false;
@@ -494,6 +518,7 @@ namespace
         g_turn = 0;
         g_checked_grids.clear();
         g_was_stasised.clear();
+        g_last_sort.clear();
         ClearMarked();
     }
 
@@ -508,7 +533,7 @@ namespace
         }
         GameNames::List Needs() const override
         {
-            return { { kIsAlive, "Global.GUObjectArray", "UObjectBase.InternalIndex", "FUObjectItem.Object",
+            return { { kIsAlive, kRemove, "Global.GUObjectArray", "UObjectBase.InternalIndex", "FUObjectItem.Object",
                      "UReplicationGraphNode_GridSpatialization2D.DynamicSpatializedActors",
                      "UReplicationGraphNode_GridSpatialization2D.bNeedsRebuild",
                      "UReplicationGraphNode_GridSpatialization2D.SpatialBias",
@@ -520,6 +545,7 @@ namespace
         {
             using GameNames::FieldOffset;
             g_is_alive = reinterpret_cast<bool (*)(const void*)>(GetAddress(kIsAlive));
+            g_remove = reinterpret_cast<void (*)(void*, const void*)>(GetAddress(kRemove));
             g_index_offset = FieldOffset("UObjectBase.InternalIndex");
             g_object_offset = FieldOffset("FUObjectItem.Object");
             g_map_offset = FieldOffset("UReplicationGraphNode_GridSpatialization2D.DynamicSpatializedActors");
@@ -527,7 +553,7 @@ namespace
             g_bias_offset = FieldOffset("UReplicationGraphNode_GridSpatialization2D.SpatialBias");
             g_stasised = GameNames::FindFlag("UPrimalActor.bStasised");
             g_is_dino = GameNames::FindFlag("UPrimalActor.bIsPrimalDino");
-            const bool found = g_is_alive && g_index_offset > 0 && g_object_offset >= 0 && g_map_offset > 0 && g_rebuild_offset > 0 && g_bias_offset > 0 &&
+            const bool found = g_is_alive && g_remove && g_index_offset > 0 && g_object_offset >= 0 && g_map_offset > 0 && g_rebuild_offset > 0 && g_bias_offset > 0 &&
                                g_stasised.Offset > 0 && g_is_dino.Offset > 0 &&
                                FieldOffset("UReplicationGraphNode_GridSpatialization2D::FCachedDynamicActorInfo.CellInfo") == 32;
             return found ? "" : "unexpected field offsets, probably an ARK update";

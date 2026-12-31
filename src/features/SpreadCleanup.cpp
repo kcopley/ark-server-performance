@@ -63,7 +63,7 @@ namespace
     }
 
     bool SearchIsSpread() { return g_search_setting && *g_search_setting != 0; }
-    bool SearchPending() { return g_search_setting && NativeCall<bool>(nullptr, kSearchPending); }
+    bool SearchPending() { return NativeCall<bool>(nullptr, kSearchPending); } // also when someone else turned the setting on
     bool DeletingPending() { return NativeCall<bool>(nullptr, kDeletingPending); }
 }
 
@@ -77,12 +77,12 @@ bool Hook_Cleanup_TryCollect(int keep_flags, bool full)
     const bool done = Cleanup_TryCollect_original(keep_flags, spread_deleting || only_search ? false : full);
     if (done)
     {
-        g_spreading = spread_deleting;
+        g_spreading = SpreadDeletingFeature().On; // also when another plugin already made it one that isn't full
         g_delete_whole = only_search;
         g_started = Clock::now();
         g_warned = false;
         ++g_cleanups;
-        if (spread_deleting) ++g_spread_cleanups;
+        if (g_spreading) ++g_spread_cleanups;
     }
     return done;
 }
@@ -122,7 +122,7 @@ namespace
             g_most_ms = block.Number("MaxMs", kNormalMost, kMost);
             g_tick_share = block.Number("BudgetPercentOfTick", kNormalPercent, kBudgetPercent) / 100.0;
         }
-        GameNames::List Needs() const override { return { { kDeletingPending } }; }
+        GameNames::List Needs() const override { return { { kDeletingPending, kSearchPending } }; }
         std::span<Hook> Hooks() override { return g_hooks; }
         void SetOn(bool on) override
         {

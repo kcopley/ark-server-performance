@@ -9,6 +9,7 @@
 //   Unreal is told to look for a pawn class that nothing uses, so it finds none. At the start of the next tick we tell
 //   the awake creatures and players to check for the ground, once for all pieces. A creature in stasis is told when it wakes up.
 //   A piece that has a pawn of its own is left to Unreal, because that pawn needs more done.
+//   When this is turned off, the creatures that are still in stasis are told at the next tick, and then it changes nothing.
 //
 // Side effects
 //   Creatures check for the ground one tick later than they would have. Nothing moves in between.
@@ -34,6 +35,7 @@ namespace
     const void* g_piece = nullptr; // the one being unloaded
     std::uintptr_t g_remove_from_world = 0;
     bool g_tell_due = false;
+    bool g_sleepers_due = false; // a piece has gone that creatures in stasis haven't been told about
     UClass *g_pawn = nullptr, *g_unused_pawn = nullptr; // found at the first tick
     int g_actors_offset = -1, g_movement_offset = -1;
     GameNames::Flag g_is_dino, g_is_character, g_stasised, g_check_floor; // of an actor, the last one of its movement
@@ -54,11 +56,11 @@ namespace
         for (int i = 0, count = ReadAt<int>(g_piece, g_actors_offset + 8); i < count; ++i)
             if (actors[i] && actors[i]->IsA(g_pawn)) { ++g_left; return nullptr; }
         ++g_quick;
-        g_tell_due = true;
+        g_tell_due = g_sleepers_due = true;
         return g_unused_pawn;
     }
 
-    void TellAwakeOnes(UWorld* world)
+    void TellCreatures(UWorld* world, bool sleepers_too)
     {
         const auto start = Clock::now();
         for (const TObjectPtr<ULevel>& level : world->LevelsField())
@@ -79,7 +81,7 @@ namespace
                 if (!actor) continue;
                 const bool dino = g_is_dino.IsSet(actor);
                 if (!dino && !g_is_character.IsSet(actor)) continue;
-                if (dino && g_stasised.IsSet(actor)) continue; // told when it wakes up
+                if (dino && !sleepers_too && g_stasised.IsSet(actor)) continue; // told when it wakes up
                 TellToCheckFloor(actor);
             }
         }
@@ -113,8 +115,7 @@ void* Hook_Pieces_StartWalk(void* _this, UWorld** world, UClass** kind)
 DECLARE_HOOK(Pieces_Unstasis, void, APrimalDinoCharacter*);
 void Hook_Pieces_Unstasis(APrimalDinoCharacter* _this)
 {
-    // Also when this is turned off, because a piece may have gone while the creature slept
-    const bool slept = OnGameThread() && g_stasised.IsSet(_this);
+    const bool slept = g_sleepers_due && OnGameThread() && g_stasised.IsSet(_this);
     Pieces_Unstasis_original(_this);
     if (slept) TellToCheckFloor(_this);
 }
@@ -155,7 +156,8 @@ namespace
         // Before anything moves again. Also once after this is turned off, for the pieces that went before
         void BeginTick(UWorld* world) override
         {
-            if (std::exchange(g_tell_due, false)) TellAwakeOnes(world);
+            const bool sleepers_too = !On && std::exchange(g_sleepers_due, false);
+            if (std::exchange(g_tell_due, false) || sleepers_too) TellCreatures(world, sleepers_too);
             if (On && !g_unused_pawn) FindClasses();
         }
         void ResetCounters() override

@@ -48,6 +48,7 @@ DECLARE_HOOK(Zones_CheckDecrease, void, void*);
 void Hook_Zones_CheckDecrease(void* zone)
 {
     if (!SpawnZonesFeature().On || !OnGameThread()) return Zones_CheckDecrease_original(zone);
+    if (g_spent_ms >= LimitNow()) return; // even counting takes time. This zone gets its turn at a later check
     double& last_time = *reinterpret_cast<double*>(static_cast<char*>(zone) + g_last_time_offset);
     const double before = last_time;
     g_cut_short = g_counted = false;

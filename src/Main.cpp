@@ -59,6 +59,13 @@ namespace
         catch (const std::exception&) { return false; }
     }
 
+    void StopAll()
+    {
+        RemoveCommands();
+        for (Feature* feature : AllFeatures()) feature->Stop();
+        RemoveHook(g_tick_hook);
+    }
+
     // So the ones that are off by default are easy to find
     void LogFeatures()
     {
@@ -83,21 +90,30 @@ extern "C" __declspec(dllexport) void Plugin_Init()
     }
     config.WarnAboutUnknown(names);
     CheckNames();
+    if (GameNames::Unreadable()) return;
     if (!InstallTickHook())
     {
         Log::GetLog()->error("Everything is off: could not hook {}, probably an ARK update", g_tick_hook.Function);
         return;
     }
-    for (Feature* feature : AllFeatures()) feature->Start();
-    AddCommands();
-    g_loaded = true;
-    LogFeatures();
+    std::string error;
+    try
+    {
+        for (Feature* feature : AllFeatures()) feature->Start();
+        AddCommands();
+        g_loaded = true;
+        LogFeatures();
+        return;
+    }
+    catch (const std::exception& caught) { error = caught.what(); }
+    catch (...) { error = "unknown error"; }
+    // Nothing stays half started. This function can't throw, because AsaApi calls it as a C function
+    g_loaded = false;
+    StopAll();
+    Log::GetLog()->error("Everything is off, starting failed: {}", error);
 }
 
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-    if (!std::exchange(g_loaded, false)) return;
-    RemoveCommands();
-    for (Feature* feature : AllFeatures()) feature->Stop();
-    RemoveHook(g_tick_hook);
+    if (std::exchange(g_loaded, false)) StopAll();
 }

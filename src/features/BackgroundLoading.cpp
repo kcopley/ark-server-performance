@@ -8,6 +8,8 @@
 //   The piece loads in the background while the server goes on. ARK's own wait is kept when a player is within 150 m of
 //   the piece, for example after a teleport or a respawn, when the piece is always loaded, and when we can't tell.
 //   If a player comes that close while a piece is still loading, the server waits for the rest of it.
+//   After 30 seconds in which something was always loading, new pieces are waited for until nothing is, because ARK doesn't
+//   start its regular clean-ups while anything is loading.
 //
 // Side effects
 //   A piece can arrive a few ticks later. Something awake and more than 150 m from every player could get to it before
@@ -42,6 +44,9 @@ namespace
 
     struct Loading { TWeakObjectPtr<UObject> Piece; int Request; Clock::time_point Since; };
     std::vector<Loading> g_loading; // in the background now
+    constexpr double kMostBusy = 30000.0; // ms. ARK doesn't start its regular clean-up while anything is loading, so there has to be a gap
+    Clock::time_point g_busy_since;       // while something is in g_loading
+    long long g_gaps = 0;                 // loaded ARK's way to get one
     bool g_asking = false;          // inside a RequestLevel that doesn't wait
     int g_request = 0;              // the number it got
 
@@ -83,9 +88,11 @@ bool Hook_Loading_RequestLevel(void* streaming, void* world, bool allow_loading,
     bool near_player = true;
     try { near_player = PlayerNear(streaming, static_cast<UWorld*>(world)); }
     catch (...) { ++g_unknown; } // an exception that leaves a hook ends the server
-    if (near_player)
+    const bool need_gap = !near_player && !g_loading.empty() && MsSince(g_busy_since) > kMostBusy;
+    if (near_player || need_gap)
     {
-        if (g_unknown == unknown_before) ++g_near;
+        if (need_gap) ++g_gaps;
+        else if (g_unknown == unknown_before) ++g_near;
         return Loading_RequestLevel_original(streaming, world, allow_loading, wait);
     }
     ++g_background;
@@ -93,6 +100,7 @@ bool Hook_Loading_RequestLevel(void* streaming, void* world, bool allow_loading,
     g_asking = true;
     const bool asked = Loading_RequestLevel_original(streaming, world, allow_loading, kWaitIfAlwaysLoaded);
     g_asking = false;
+    if (g_loading.empty()) g_busy_since = Clock::now();
     try { if (g_request > 0) g_loading.push_back({ GetWeakReference(static_cast<UObject*>(streaming)), g_request, Clock::now() }); }
     catch (...) {}
     return asked;
@@ -152,12 +160,12 @@ namespace
                 g_loading.erase(g_loading.begin() + static_cast<std::ptrdiff_t>(i));
             }
         }
-        void ResetCounters() override { g_background = g_near = g_unknown = g_caught_up = 0; g_longest_ms = 0.0; }
+        void ResetCounters() override { g_background = g_near = g_unknown = g_caught_up = g_gaps = 0; g_longest_ms = 0.0; }
         std::string Details() const override
         {
             char line[300];
-            std::snprintf(line, sizeof(line), "%lld pieces loaded in the background, the slowest in %.0f ms. Waited for %lld with a player near, %lld that a player came near to, and %lld where the distance was unknown",
-                          g_background, g_longest_ms, g_near, g_caught_up, g_unknown);
+            std::snprintf(line, sizeof(line), "%lld pieces loaded in the background, the slowest in %.0f ms. Waited for %lld with a player near, %lld that a player came near to, %lld where the distance was unknown, and %lld to make room for a clean-up",
+                          g_background, g_longest_ms, g_near, g_caught_up, g_unknown, g_gaps);
             return line;
         }
     } g_feature;

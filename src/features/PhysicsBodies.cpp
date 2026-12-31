@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <utility>
 
 namespace
 {
@@ -82,10 +83,11 @@ void Hook_Bodies_Release(void* body, void* scene, bool defer)
 
     const int waiting = ReadAt<int>(solver, kWaiting);
     const auto start = Clock::now();
-    *g_last_time = 0.0;
+    const double last_time = std::exchange(*g_last_time, 0.0);
     g_inside = true;
     Bodies_Release_original(body, scene, defer);
     g_inside = false;
+    if (*g_last_time == 0.0) *g_last_time = last_time; // ARK didn't get to its list this time
     if (ReadAt<int>(solver, kWaiting) >= waiting) return;
     g_longest_ms = (std::max)(g_longest_ms, MsSince(start));
     g_most = (std::max)(g_most, waiting);

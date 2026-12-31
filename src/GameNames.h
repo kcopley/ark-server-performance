@@ -2,8 +2,7 @@
 //
 // AsaApi stops the server when a running plugin asks for a name it doesn't have, which can happen after an ARK update.
 // So the names are first looked for in AsaApi's own cache files, and a feature that misses one stays off. Feature::Start
-// then looks each one up for real. If the cache couldn't be read, a missing name shows up there, and AsaApi only skips
-// the plugin.
+// then looks each one up for real. If the cache can't be read, the whole plugin stays off.
 #pragma once
 
 #include <string>
@@ -19,13 +18,14 @@ namespace GameNames
         void Add(const List& more);
     };
 
-    // Reads AsaApi's cache once and remembers which of these aren't in it. Logs a warning if it can't be read,
+    // Reads AsaApi's cache once and remembers which of these aren't in it. Logs it if it can't be read,
     // and if this isn't the ARK build the plugin was tested with.
     void Check(const List& list);
 
     // Why a feature that depends on numbers from the tested ARK build can't run on this one, or empty if it's that build.
     std::string WhyNotTested();
 
+    bool Unreadable();                          // the cache, at the last Check
     bool IsMissing(const std::string& name);
     std::string FirstMissing(const List& list); // empty if they are all there
     void LookUp(const List& list);              // asks AsaApi for every one of them

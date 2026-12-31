@@ -65,7 +65,7 @@ In findings 3, 5, 6 and 7 the faster sorting was already on, so the percentages 
 
 - **What happens:** It goes through every creature in the grid's list and works out its grid squares again, every tick. Nearly all of them are in stasis and don't move. On the Island, only 49 of ~31,000 moved in one second (measured on the previous build, 27595253), leaving a lot of room.
 - **Cost:** About 30 ms per tick on Dragontopia and 10 ms on the Island. It goes up fairly linearly with the number of creatures.
-- **What I changed:** Awake creatures are sorted every tick, the ones in stasis every 30th tick. Creatures that wake up or teleport are sorted right away. ARK's own code still does the sorting. In code, we take a list of creatures to be sorted by hooking in, remove all of the inactive ones from the list and place them into buckets, join the list and pass the list to the sorting function. After it's sorted, we re-integrate the inactive ones (that had not moved zones) and pass it to the ark layer.
+- **What I changed:** Awake creatures are sorted every tick, the ones in stasis every 30th tick. Creatures that wake up or teleport are sorted right away. ARK's own code still does the sorting. In code, we hook in right before the sort and split the inactive creatures into 30 buckets, one for each tick. The buckets that aren't due are hidden from ARK by clearing their "in use" bits in the grid's list. ARK then sorts the awake ones and the one bucket that is due, and afterwards we put the hidden ones back.
 - **Result:** 30 to 2.7 ms on Dragontopia and 10.3 to 1.5 ms on the Island, measured with [SleeperSort](https://github.com/kcopley/ark-sleeper-sort), which is this one change as its own plugin. The admin of a live Dragontopia server reported 65.2 to 6.8 ms with SleeperSort, on other hardware.
 - **What I'd try in the game:** Mark an entry when its creature moves, and only go through the marked ones. The cost would then follow the number of creatures that move. Everything that moves an actor has to set the mark, including teleports. The grid node's dormancy support (`AddActor_Dormancy`), which treats dormant actors as static, might also work for creatures in stasis, but I haven't tried that.
 - **Also tried:** Unreal has a setting for pausing this step (`Net.RepGraph.Spatial.PauseDynamic`), but it made no difference for me on build 27595253.
@@ -107,7 +107,7 @@ I measured the 6-core row a bit later in the same session, when no limit gave 3.
 - **Cost:** 20 to 40 ms at a time with 85,000 creatures.
 - **What I changed:** Awake creatures and players are told once per tick, for all pieces together. A creature in stasis is told when it wakes up.
 - **Result:** Ticks over 35 ms went from 11% to about 4% on Dragontopia (one round without it, two with it).
-- **What I'd try in the game:** The same as what was changed.
+- **What I'd try in the game:** The same as what was changed. A creature in stasis isn't moving, so it doesn't need to know about the ground until it wakes up.
 
 ### 4. Garbage collection
 

@@ -116,9 +116,9 @@ I measured the 6-core row a bit later in the same session, when no limit gave 3.
 - **What happens:** ARK asks for a full purge, so the search for unused objects and all the deleting happen in one tick.
 - **Cost:** About 190 to 410 ms on Dragontopia, about once a minute with players moving around. 3.8 to 5.1 s in a three-hour run on the Island with a clean-up every 12 minutes.
 - **Why it's so often on Dragontopia:** Unreal also asks for one when 64 unloaded pieces of map are waiting (`s.ContinuouslyIncrementalGCWhileLevelsPendingPurge`). I tried 512, which gave fewer of them, but one took 1.3 s, so raising the number doesn't help by itself.
-- **What I changed:** The plugin asks for a clean-up without the full purge and gives the deleting 3 ms per tick, or up to 15 ms on a busy server. The search is spread with Unreal's experimental `gc.AllowIncrementalReachability`.
+- **What I changed:** The plugin asks for a clean-up without the full purge and gives the deleting 3 ms per tick, or up to 15 ms on a busy server. From v0.2, a clean-up that takes more than 20 seconds gets more time per tick until it's done, up to 25 ms. The search can be spread with Unreal's experimental `gc.AllowIncrementalReachability`. It was on for the results below, but it's off by default from v0.2.
 - **Result:** The slowest tick in a clean-up was 40 to 87 ms on Dragontopia. In a second three-hour run on the Island it was 102 to 210 ms and once 396 ms. I also had it clean up every 8 minutes instead of 12 in that run, so the spreading may not be the whole gain.
-- **What I'd try in the game:** Spreading the deleting is the safe half and is already in the engine: ask for a clean-up without the full purge, and give `IncrementalPurgeGarbage` a small limit per tick. I'd be more careful with the spread search. It relies on `TObjectPtr` to notice pointers that change while it runs, so an object that is only moved into a raw pointer meanwhile could be deleted while it's still in use. I had 44 clean-ups in two long runs without a crash, but that doesn't rule it out. It does, however, have significant benefit to help avoid long ticks and had clear benefits to using both. I have not built it yet, but I would consider a climbing queue system similar to the creature wake system to ensure that high-load servers can still properly clear out garbage.
+- **What I'd try in the game:** Spreading the deleting is the safe half and is already in the engine: ask for a clean-up without the full purge, and give `IncrementalPurgeGarbage` a small limit per tick. I'd be more careful with the spread search. It relies on `TObjectPtr` to notice pointers that change while it runs, so an object that is only moved into a raw pointer meanwhile could be deleted while it's still in use. I had 44 clean-ups in two long runs without a crash, but that doesn't rule it out. It does, however, have significant benefit to help avoid long ticks and had clear benefits to using both. I would also use a climbing queue system similar to the creature wake system to ensure that high-load servers can still properly clear out garbage. The plugin has one from v0.2.
 
 ### 5. Loading a piece of the map
 
@@ -126,8 +126,8 @@ I measured the 6-core row a bit later in the same session, when no limit gave 3.
 
 - **What happens:** ARK asks for every piece with the option to block until it's loaded (264 of 264 counted).
 - **Cost:** 5 ms on average and up to 170 ms. After teleports up to 660 ms in one tick.
-- **What I changed:** Pieces more than 150 m from every player load in the background. Closer ones still block, so there is ground after a teleport.
-- **Result:** Ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. After 40 teleports over 1 km the ground was always there. My scripted players can't fall, so I could only check that the ground was there.
+- **What I changed:** Pieces more than 150 m from every player load in the background. Closer ones still block, so there is ground after a teleport. From v0.2, the server also waits for the rest of a piece if a player gets close while it's still loading.
+- **Result:** Ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. In about 420 teleports over 1 km, some of them with ARK's own loading, there was no ground under the player 4 times. At least one of those was with ARK's own loading, so I don't think it comes from this change. My scripted players can't fall, so I could only check that the ground was there.
 - **What I'd try in the game:** The same, plus a check for awake creatures and vehicles far from every player. They could reach a place before its ground is loaded.
 
 ### 6. Waking creatures
@@ -147,7 +147,7 @@ I measured the 6-core row a bit later in the same session, when no limit gave 3.
 
 - **What happens:** A zone with too many wild creatures removes up to 15 in one tick.
 - **Cost:** Up to 98 ms.
-- **What I changed:** The zone stops after 3 ms and goes on at its next check.
+- **What I changed:** The zone stops after 3 ms and goes on at its next check. From v0.2, all zones share those 3 ms, and it climbs to 10 ms if they stay too full.
 - **Result:** Ticks over 35 ms in which this took more than 5 ms went from 0.4% to none on Dragontopia.
 - **What I'd try in the game:** The same.
 

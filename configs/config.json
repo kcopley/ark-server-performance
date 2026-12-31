@@ -99,7 +99,7 @@
             "Gameplay": "A piece can arrive a few ticks later. A creature or vehicle more than 150 m from every player could get there before the ground does. It could fall through the map.",
             "Stability": "None known.",
             "Other mods and plugins": "None known.",
-            "Tested": "With Sorting on, ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. After 40 teleports the ground was always loaded. Only the ground was checked, because the scripted players can't fall."
+            "Tested": "With Sorting on, ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. In about 420 test teleports, some with this off, there was no ground under the player 4 times. At least one of those was with ARK's way. Only the ground was checked, because the scripted players can't fall."
         }
     },
     "SpawnZones": {

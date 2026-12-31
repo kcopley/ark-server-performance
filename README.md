@@ -6,7 +6,7 @@ It's a set of separate features. Each one can be turned off. Each has its own fi
 
 This is an early draft. It has only been run with scripted players on a test server. See [What isn't tested](#what-isnt-tested) and make a backup before you try it.
 
-<!-- DISCLOSURE: this place is for the owner's own line about Claude Code. -->
+Disclosure: I do use Claude Code in my development.
 
 ## Example results
 

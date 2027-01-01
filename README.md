@@ -247,6 +247,16 @@ Side effects:
 - Worlds that have been played on for a long time
 - Most mods and other plugins
 
+## PvP and public servers
+
+I haven't tested this against people who try to cheat, so I'd be careful with it on a PvP or public server. Until I have, I'd turn these off there:
+
+- **WakingCreatures:** When someone arrives fast, tames that defend a base can wake a second or two later than with ARK's way.
+- **BackgroundLoading:** A tame more than 150 m from every player could wake up before the ground under it has loaded. I haven't seen it happen, but someone might try to use it.
+- **SpreadSearch:** It's off by default and should stay off.
+
+With people you trust none of this should matter.
+
 ## Problems
 
 If something goes wrong, turn the features off one at a time with `arkperf`, starting with `search` if you turned it on. If you find the one that causes it, please open an issue with your map, player count and ARK build.

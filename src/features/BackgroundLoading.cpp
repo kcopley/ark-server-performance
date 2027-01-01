@@ -6,7 +6,7 @@
 //
 // What this changes
 //   The piece loads in the background while the server goes on. ARK's own wait is kept when a player is within 150 m of
-//   the piece, for example after a teleport or a respawn, when the piece is always loaded, and when we can't tell.
+//   the piece (their view or their body), for example after a teleport or a respawn, when the piece is always loaded, and when we can't tell.
 //   If a player comes that close while a piece is still loading, the server waits for the rest of it.
 //   After 30 seconds in which something was always loading, new pieces are waited for until nothing is, because ARK doesn't
 //   start its regular clean-ups while anything is loading.
@@ -30,6 +30,9 @@ namespace
     constexpr const char* kGetCell = "UWorldPartitionLevelStreamingDynamic.GetWorldPartitionCell()";
     constexpr const char* kGetBounds = "UWorldPartitionRuntimeCell.GetCellBounds()";
     constexpr const char* kGetLocation = "APlayerController.GetStreamingSourceLocationAndRotation(UE::Math::TVector<double>&,UE::Math::TRotator<double>&)";
+    constexpr const char* kPawn = "AController.Pawn";
+    constexpr const char* kCharacter = "AShooterPlayerController.LastControlledPlayerCharacter";
+    constexpr const char* kActorLocation = "AActor.GetActorLocation()";
     constexpr int kAlwaysWait = 1, kWaitIfAlwaysLoaded = 0; // ULevelStreaming::EReqLevelBlock, as numbered in ARK build 27643206
     constexpr double kNear = 15000.0; // cm
     constexpr const char* kState = "ULevelStreaming.CurrentState";
@@ -65,6 +68,17 @@ namespace
         NativeCall<void*, Box*>(NativeCall<void*>(streaming, kGetCell), kGetBounds, &box);
         if (!box.Valid) { ++g_unknown; return true; }
 
+        const auto is_near = [&box](const FVector& at)
+        {
+            const double x = (std::max)({ box.Min[0] - at.X, 0.0, at.X - box.Max[0] });
+            const double y = (std::max)({ box.Min[1] - at.Y, 0.0, at.Y - box.Max[1] });
+            return !(std::isfinite(at.X) && std::isfinite(at.Y)) || std::sqrt(x * x + y * y) < kNear;
+        };
+        const auto body_is_near = [&is_near](const void* body)
+        {
+            FVector at(0, 0, 0);
+            return body && is_near(*NativeCall<FVector*, FVector*>(body, kActorLocation, &at));
+        };
         for (TWeakObjectPtr<APlayerController>& weak : world->PlayerControllerListField())
         {
             APlayerController* player = weak.Get();
@@ -72,9 +86,9 @@ namespace
             FVector at(0, 0, 0);
             FRotator facing(0, 0, 0);
             NativeCall<void, FVector*, FRotator*>(player, kGetLocation, &at, &facing);
-            const double x = (std::max)({ box.Min[0] - at.X, 0.0, at.X - box.Max[0] });
-            const double y = (std::max)({ box.Min[1] - at.Y, 0.0, at.Y - box.Max[1] });
-            if (std::sqrt(x * x + y * y) < kNear) return true;
+            if (is_near(at)) return true;
+            // ARK also loads the map around the body when the view is somewhere else, for example while controlling something from afar
+            if (body_is_near(player->PawnField().Get()) || body_is_near(static_cast<AShooterPlayerController*>(player)->LastControlledPlayerCharacterField().Get())) return true;
         }
         return false;
     }
@@ -128,7 +142,7 @@ namespace
 
         GameNames::List Needs() const override
         {
-            GameNames::List list{ { kGetCell, kGetBounds, kGetLocation, kState, kWaitFor, "UWorld.PlayerControllerList", "FWeakObjectPtr.Get(bool)", "FWeakObjectPtr.operator=(FObjectPtr)",
+            GameNames::List list{ { kGetCell, kGetBounds, kGetLocation, kPawn, kCharacter, kActorLocation, kState, kWaitFor, "UWorld.PlayerControllerList", "FWeakObjectPtr.Get(bool)", "FWeakObjectPtr.operator=(FObjectPtr)",
                                     "UWorldPartitionLevelStreamingDynamic.StreamingCell", "UWorldPartitionRuntimeCell.RuntimeCellData" } };
             list.Add({ kNamesForClassName });
             list.Add({ kNamesForText });

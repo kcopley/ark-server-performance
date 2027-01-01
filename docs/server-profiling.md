@@ -104,7 +104,7 @@ I measured the 6-core and 8-core rows a bit later in the same session, when no l
 | Starting above 64 moves | 1.8 ms |
 
 - **CPU use:** With 8 players the whole server used 1.5 cores with ARK's way of moving creatures, and 1.7 with crowds and no limit. The plugin's other features were on in both.
-- **What I'd try in the game:** Split by distance between creatures instead of by square, and start at a lower number. I'd also hold back the bumps until all the moves are done, same as the rest. There is some risk in this. More creatures move at the same moment, and usually closer together than with ARK's squares, so anything a move touches outside of its own creature should be checked first.
+- **What I'd try in the game:** Split by distance between creatures instead of by square, and start at a lower number. I'd also hold back the bumps until all the moves are done, same as the rest. More creatures move at the same moment that way, so I'd first check what a move touches outside of its own creature.
 
 ### 3. Unloading a piece of the map
 

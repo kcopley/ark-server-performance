@@ -19,7 +19,7 @@ Dragontopia, new world without player bases, 8 scripted players, Ryzen 7 8745HS:
 | Ticks over 50 ms | 99.8% | 0.5% |
 | Ticks over 100 ms | 1.8% | 0.1% |
 
-At 30 ticks per second, a tick has 33.3 ms. Most of the gain is from Sorting, and it's larger on maps with more creatures. On a test copy of a played-in Island world, the average tick went from 42 to 31 ms and ticks over 33.3 ms from 99.9% to 19%. No clean-up ran during that test. With the server limited to 4 cores, it was 59 to 26 ms on Dragontopia and 41 to 31 ms on the Island.
+At 30 ticks per second, a tick has 33.3 ms. Most of the gain is from Sorting, and it's larger on maps with more creatures. On a test copy of a played-in Island world, the average tick went from 42 to 31 ms and ticks over 33.3 ms from 99.9% to 19%. No clean-up ran during that test. I also limited the server to 4 cores, and it went from 59 to 26 ms on Dragontopia and from 41 to 31 ms on the Island.
 
 How this was measured, and which ARK functions take the time: [docs/server-profiling.md](docs/server-profiling.md).
 
@@ -49,13 +49,13 @@ How this was measured, and which ARK functions take the time: [docs/server-profi
 
 Don't load, unload or replace it while the server is running. It can crash.
 
-It hooks functions that run on every tick, so `ArkServerPerformance.dll` is in the call stack of nearly every crash, also when it has nothing to do with it. To find out, turn features off in `config.json` or take the plugin out, and see if the crash comes back.
+It hooks functions that run on every tick, so you'll see `ArkServerPerformance.dll` in the call stack of nearly every crash, even if it had nothing to do with it. If you want to be sure, turn features off in `config.json` or take the plugin out, and see if it still crashes.
 
-To update, stop the server and copy the new files over the old ones. You can keep your own `config.json`. New features then use their defaults, so PhysicsBodies is on. Up to v0.3, `FromMoves` under `CrowdSharing` was 64 in that file. The default is 128 now, so change it if you have mods with creatures or many mods. If you update from 0.1, set `Enabled` under `SpreadSearch` to false. It was on by default in 0.1.
+To update, stop the server and copy the new files over the old ones. You can keep your own `config.json`. New features then use their defaults, so PhysicsBodies is on. Up to v0.3, `FromMoves` under `CrowdSharing` was 64 in that file. The default is 128 now, so I'd change yours too if you have creature mods, or a lot of mods in general. If you update from 0.1, set `Enabled` under `SpreadSearch` to false. It was on by default in 0.1.
 
 ## Settings
 
-The settings are in `config.json`, with one block per feature. Change `Enabled` or a number there and restart. If a block, a line or the whole file is missing, the defaults are used. If the file can't be read, for example because of a missing comma, every feature stays off and the log says so. Capitals don't matter, and you can add comments with `//`. Everything also stays off if AsaApi's list of ARK's functions can't be read, because then the plugin can't tell if an ARK update removed something it needs.
+The settings are in `config.json`, with one block per feature. Change `Enabled` or a number there and restart. If a block, a line or the whole file is missing, the defaults are used. If the file can't be read, for example because of a missing comma, every feature stays off and the log says so. Capitals don't matter, and you can add comments with `//`. If AsaApi's list of ARK's functions can't be read, everything stays off as well, since the plugin has no way to tell if an ARK update removed something it needs.
 
 RCON commands, which last until the next restart:
 
@@ -81,7 +81,7 @@ Side effects:
 
 - **Gameplay:** None known.
 - **Stability:** While ARK sorts, this hides creatures in a list in ARK's memory, and then puts them back. It checks the list first and turns itself off if it doesn't look right.
-- **Other mods and plugins:** If a mod moves a creature that is in stasis, players can see it up to `SleepingEvery` ticks late. SleeperSort does the same, so only one of the two can run. If SleeperSort is loaded first, this stays off. If another plugin skips sorts (such as ServerPerformance with GridUpdate_Frames above 1), use only one of the two. There's little to gain with both, and players could see a creature that just went into stasis in its old place.
+- **Other mods and plugins:** If a mod moves a creature that is in stasis, players can see it up to `SleepingEvery` ticks late. SleeperSort does the same, so only one of the two can run. If SleeperSort is loaded first, this stays off. If another plugin skips sorts (such as ServerPerformance with GridUpdate_Frames above 1), use only one of the two. There isn't much to gain from running both, and players could see a creature that just went into stasis in its old place.
 - **Tested:** Sorting went from 30 ms to 2.7 ms per tick on Dragontopia, and from 10.3 ms to 1.5 ms on the Island.
 
 ### CrowdSharing
@@ -92,17 +92,17 @@ When more than 256 creatures move in a tick, over a wide enough area (750 m corn
 - `FromMoves`: Creatures are only moved on several cores when more than this many move in a tick, 32 to 256. ARK's own number is 256. Default: 128.
 - `MaxCores`: The most CPU cores this uses at once, up to 64. 0 is no limit. If several maps share the PC, 4 leaves more for the others. Default: 6.
 
-Which `FromMoves` to use:
+What I'd use for `FromMoves`:
 
-- **No mods or a few small ones:** 64 is probably fine, and it's faster.
-- **Mods with creatures, or many mods:** 128 or higher.
-- **Crashes or creatures that act strange:** 256, or turn CrowdSharing off. If that helps, please tell me which mods you have.
+- **No mods, or a few small ones:** 64 is likely fine, and it's faster.
+- **Creature mods, or a lot of mods:** 128 or higher.
+- **If you get crashes or creatures acting strange:** 256, or turn CrowdSharing off. If that fixes it, please open an issue and tell me which mods you have.
 
 Side effects:
 
 - **Gameplay:** None known.
-- **Stability:** More creatures move at the same moment than in ARK's way. Creatures that move at the same moment are at least the set distance apart, seen from above, with their size and speed added. In my test, ARK's way had them as close as 32 m. It uses more CPU time in total, about 9 to 17 ms per tick added up over the other cores when it had no limit. A FromMoves other than 256 changes that number in ARK's code while the server runs.
-- **Other mods and plugins:** ARK saves most of what a move does to others until all moves are done, but not what happens when two creatures bump into each other. That can run a mod's code on another core. ARK's way does this too, above 256 moves. A mod or plugin that can't handle it is more likely to go wrong with a lower FromMoves.
+- **Stability:** More creatures move at the same moment than in ARK's way. Creatures that move at the same moment are at least the set distance apart, seen from above, with their size and speed added. In my test, ARK's way had them as close as 32 m, so this keeps them farther apart. It uses more CPU time in total, about 9 to 17 ms per tick added up over the other cores when it had no limit. A FromMoves other than 256 changes that number in ARK's code while the server runs.
+- **Other mods and plugins:** ARK holds back most of what a move does to other creatures until all the moves are done, but not when two creatures bump into each other, so a mod's code can end up running on another core. ARK's way does this too above 256 moves. If a mod or plugin can't handle that, it's more likely to go wrong with a lower FromMoves.
 - **After an ARK update:** It only runs when ARK's code for this is exactly the version it was made for, so many updates will turn it off until the plugin is updated.
 - **Tested:** How long the main thread spends on moving creatures, on Dragontopia with 4 scripted players: 3.5 ms without this, 3.2 from 256 moves, 2.7 from 128 and 1.8 from 64. With 8 players it was 6.0 ms without this, 4.0 with 4 cores, 3.6 with 6 and 3.1-3.4 without a limit. FromMoves was 64 in that test.
 
@@ -119,7 +119,7 @@ Side effects:
 - **Gameplay:** None known.
 - **Stability:** Memory is freed over seconds instead of at once, or over about a minute on a busy server.
 - **Other mods and plugins:** None known.
-- **Tested:** With SpreadSearch also on, the slowest tick in a clean-up went from about 190-410 ms to 40-87 ms on Dragontopia. In three hours on the Island it was 102-210 ms and once 396 ms, against 3.6-5.1 s with ARK's way. Clean-ups also came every 8 minutes instead of 12 in that run. With SpreadSearch off, as it is by default, the search still runs in one tick. That took about 200 to 950 ms in another three hours on the Island.
+- **Tested:** With SpreadSearch also on, the slowest tick in a clean-up went from about 190-410 ms to 40-87 ms on Dragontopia. In three hours on the Island it was 102-210 ms and once 396 ms, against 3.6-5.1 s with ARK's way. Clean-ups also came every 8 minutes instead of 12 in that run. SpreadSearch is off by default, so the search still runs in one tick. In another three hours on the Island, that took about 200 to 950 ms.
 
 ### SpreadSearch
 
@@ -159,14 +159,14 @@ Side effects:
 
 ### BackgroundLoading
 
-ARK freezes the server while it loads a new piece of the map. This loads the piece in the background, unless a player is within 150 m of it. If a player gets that close while it's still loading, the server waits for the rest. It also waits if something has been loading for 30 seconds without a break, because ARK doesn't start its regular clean-ups while anything is loading.
+ARK freezes the server while it loads a new piece of the map. This loads the piece in the background, unless a player is within 150 m of it. If a player gets that close while it's still loading, the server waits for the rest. It also waits if something has been loading for 30 seconds without a break, since ARK doesn't start its regular clean-ups while anything is loading.
 
 Side effects:
 
 - **Gameplay:** A piece can arrive a few ticks later. A creature or vehicle more than 150 m from every player could get there before the ground does, or wake up there before the ground is loaded. It could fall through the map.
 - **Stability:** None known.
 - **Other mods and plugins:** None known.
-- **Tested:** With Sorting on, ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. In about 420 test teleports, some with this off, there was no ground under the player 4 times. At least one of those was with ARK's way. Only the ground was checked, because the scripted players can't fall.
+- **Tested:** With Sorting on, ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. In about 420 test teleports, some with this off, there was no ground under the player 4 times. At least one of those was with ARK's way. Only the ground was checked, because the scripted players can't fall. I also checked about 30,000 creatures as they woke up, half of them with this off, and it made no difference to how many fell or disappeared.
 
 ### PhysicsBodies
 
@@ -281,7 +281,7 @@ You need Git and Visual Studio 2022 with the "Desktop development with C++" work
 
 The plugin ends up in `out\ArkServerPerformance`.
 
-`test.ps1` tests how creatures are divided into crowds and how `config.json` is read. It doesn't need ARK.
+`test.ps1` tests how creatures are split into crowds and how `config.json` is read, and you don't need ARK for it.
 
 ## Credit
 

@@ -21,7 +21,7 @@
 
 namespace
 {
-    constexpr int kAllPawns = 3, kPlayersAndTames = 13; // EServerOctreeGroup, as numbered in ARK build 27643206
+    constexpr int kAllPawns = 3, kPlayersAndTames = EServerOctreeGroup::PLAYERS_AND_TAMED_DINOS; // ARK's groups, as numbered in build 27643206
     struct Search { std::string Class; float MinRadius; }; // cm
     const std::vector<Search> kNormalList = { { "DT_DayCycle_C", 300000.f } };
 

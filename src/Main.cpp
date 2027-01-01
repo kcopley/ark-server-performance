@@ -17,11 +17,15 @@ namespace
     // One feature going wrong doesn't stop the others or the tick. Only its first error is logged, or there'd be one every tick.
     template <typename Work> void Guard(Feature& feature, Work work)
     {
-        std::string error;
-        try { work(); return; }
-        catch (const std::exception& caught) { error = caught.what(); }
-        catch (...) { error = "unknown error"; }
-        if (!std::exchange(feature.Threw, true)) Log::GetLog()->error("{} had an error at a tick: {}. Later ones aren't logged", feature.Name, error);
+        const auto tell = [&feature](const char* error)
+        {
+            if (std::exchange(feature.Threw, true)) return;
+            try { Log::GetLog()->error("{} had an error at a tick: {}. Later ones aren't logged", feature.Name, error); }
+            catch (...) {}
+        };
+        try { work(); }
+        catch (const std::exception& caught) { tell(caught.what()); }
+        catch (...) { tell("unknown error"); }
     }
 }
 

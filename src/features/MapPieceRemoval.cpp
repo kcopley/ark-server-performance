@@ -108,7 +108,11 @@ void* Hook_Pieces_StartWalk(void* _this, UWorld** world, UClass** kind)
     // can't be negative and becomes a huge number
     const std::uintptr_t caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
     if (OnGameThread() && g_piece && caller - g_remove_from_world < kRemoveFromWorldSize)
-        if (UClass* other = PawnClassNobodyHas(*kind)) return Pieces_StartWalk_original(_this, world, &other);
+    {
+        UClass* other = nullptr;
+        try { other = PawnClassNobodyHas(*kind); } catch (...) {} // then it's left to Unreal. An exception that leaves a hook ends the server
+        if (other) return Pieces_StartWalk_original(_this, world, &other);
+    }
     return Pieces_StartWalk_original(_this, world, kind);
 }
 

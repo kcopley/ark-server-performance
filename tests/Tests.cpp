@@ -151,6 +151,17 @@ namespace
         Check(Read(R"({"Sorting": {"SleepingEvery": 500}})").Block("Sorting").Number("SleepingEvery", 30, limits) == 60, "too high");
         Check(Read(R"({"Sorting": {"SleepingEvery": "8"}})").Block("Sorting").Number("SleepingEvery", 30, limits) == 30, "not a number");
 
+        // The same name twice
+        Check(!Read(R"({"Sorting": {"Enabled": false}, "Sorting": {"Enabled": true}})").Block("Sorting").YesNo("Enabled", true), "a block twice: off");
+        Check(!Read(R"({"Sorting": {"Enabled": true}, "sorting": {"Enabled": false}})").Block("Sorting").YesNo("Enabled", true), "a block twice, other capitals: off");
+        Check(!Read(R"({"Sorting": {"Enabled": false, "enabled": true}})").Block("Sorting").YesNo("Enabled", true), "Enabled twice: off");
+        {
+            const Config config = Read(R"({"BeeHives": {"Enabled": true}, "Sorting": {"Enabled": true, "Enabled": true}, "WideSearches": {"Scripts": [{"Class": "A"}, {"Class": "B"}]}})");
+            Check(config.Block("BeeHives").YesNo("Enabled", false) && !config.Block("Sorting").YesNo("Enabled", true), "Enabled twice: only that feature is off");
+            Check(config.Block("WideSearches").YesNo("Enabled", true) && config.Block("WideSearches").Find("Scripts"), "the same name in two items of a list is fine");
+            Check(Read(R"({"Sorting": {"Note": "a", "Note": "b", "Enabled": true, "SideEffects": {"Enabled": "x", "Enabled": "y"}}})").Block("Sorting").YesNo("Enabled", false), "a note twice: still on");
+        }
+
         Read(R"({"Sorting": {"Enabled": false}})");
         const HANDLE lock = CreateFileA(g_file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         { Config config; config.Load(); Check(config.Broken(), "in use by another program: everything off"); }

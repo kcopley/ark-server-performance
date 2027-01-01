@@ -84,8 +84,13 @@ namespace
     bool (*g_is_alive)(const void* weak) = nullptr; // ARK's FWeakObjectPtr::IsValid
     void (*g_remove)(void* grid, const void* info) = nullptr; // ARK's own, takes one actor out of the list and the grid
 
-    const FChunkedFixedUObjectArray& Objects() { return GetNativeDataPointerField<const FUObjectArray*>("Global.GUObjectArray")->ObjObjects; }
-    void Disable(const std::string& why);
+    // Looked up once, because asking AsaApi takes memory and ~ScopedHiddenEntries can't have that. The layout check calls it first
+    const FChunkedFixedUObjectArray& Objects()
+    {
+        static const FUObjectArray* const all = GetNativeDataPointerField<const FUObjectArray*>("Global.GUObjectArray");
+        return all->ObjObjects;
+    }
+    void Disable(const char* why);
     void DropDead(void* grid);
 
     // Actors that have to be sorted this tick because they woke up or teleported.
@@ -346,7 +351,7 @@ namespace
             std::vector<u32> scratch;
             if (const char* wrong = ValidateLayout(map, Objects(), scratch))
             {
-                Disable(std::string("unexpected actor map layout, ") + wrong);
+                Disable((std::string("unexpected actor map layout, ") + wrong).c_str());
                 return false;
             }
             if (ReadAt<const void* const*>(grid, 0)[kRemoveSlot] != reinterpret_cast<const void*>(g_remove))
@@ -586,12 +591,17 @@ namespace
     } g_feature;
 
     // Called in the middle of a sort, so it only stops the next ones and leaves the lists alone
-    void Disable(const std::string& why)
+    // Also called after running out of memory. An exception from here would leave a hook and end the server
+    void Disable(const char* why)
     {
         g_interval = 1;
         g_feature.On = false;
-        g_feature.WhyOff = why;
-        Log::GetLog()->error("Sorting turned itself off: {}", why);
+        try
+        {
+            g_feature.WhyOff = why;
+            Log::GetLog()->error("Sorting turned itself off: {}", why);
+        }
+        catch (...) {}
     }
 }
 

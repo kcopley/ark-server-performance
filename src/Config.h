@@ -3,6 +3,7 @@
 
 #include "json.hpp"
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -41,4 +42,5 @@ public:
 private:
     nlohmann::json m_json = nlohmann::json::object();
     bool m_broken = false;
+    std::set<std::string> m_twice; // blocks that are in the file twice, or have Enabled twice. In small letters
 };

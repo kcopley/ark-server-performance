@@ -14,6 +14,12 @@ namespace
         return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
     }
 
+    std::string SmallLetters(std::string text)
+    {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return text;
+    }
+
     // Capitals don't matter, because a feature that stays on over one is worse. One that is spelled right comes first
     nlohmann::json::const_iterator FindName(const nlohmann::json& in, const std::string& name)
     {
@@ -80,7 +86,25 @@ void Config::Load()
     }
     try
     {
-        nlohmann::json json = nlohmann::json::parse(file, nullptr, true, true); // comments are fine. Unlike >>, this also fails on text after the end
+        // The parser keeps the last one of two with the same name and says nothing. So this looks at each name as it comes by
+        using Json = nlohmann::json;
+        std::vector<std::set<std::string>> names; // seen so far, in each block we're in now
+        std::string block;
+        const auto look = [&](int, Json::parse_event_t event, Json& value)
+        {
+            if (event == Json::parse_event_t::object_start) names.emplace_back();
+            else if (event == Json::parse_event_t::object_end) names.pop_back();
+            else if (event == Json::parse_event_t::key)
+            {
+                const std::string name = SmallLetters(value.get<std::string>());
+                if (names.size() == 1) block = name;
+                if (names.back().insert(name).second) return true;
+                if (names.size() == 1 || (names.size() == 2 && name == "enabled")) m_twice.insert(block);
+                else if (names.size() == 2) Log::GetLog()->warn("config.json: {} is in {} twice, and only one of them counts. Remove the other", name, block);
+            }
+            return true; // keep it
+        };
+        Json json = Json::parse(file, look, true, true); // comments are fine. Unlike >>, this also fails on text after the end
         if (!json.is_object()) throw std::runtime_error("it isn't a JSON object");
         m_json = std::move(json);
     }
@@ -96,6 +120,12 @@ ConfigBlock Config::Block(const std::string& name) const
 {
     const auto found = FindName(m_json, name);
     if (found == m_json.end()) return { name, nlohmann::json::object() };
+    if (m_twice.contains(SmallLetters(name)))
+    {
+        // One of them may be there to turn it off
+        Log::GetLog()->error("config.json: {} or its Enabled is there twice, so the feature stays off. Remove one of the two", name);
+        return { name, nlohmann::json{ { "Enabled", false } } };
+    }
     if (found->is_object()) return { name, *found };
     Log::GetLog()->error("config.json: {} must be a block in {{ }}, so the feature stays off", name);
     return { name, nlohmann::json{ { "Enabled", false } } };

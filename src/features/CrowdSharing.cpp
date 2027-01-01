@@ -73,7 +73,7 @@ namespace
     std::vector<EngineArray> g_lent_moves; // and what was in them
 
     long long g_ticks = 0, g_shared_ticks = 0, g_refused = 0, g_job_count = 0, g_move_count = 0;
-    std::string g_refused_why;
+    const char* g_refused_why = ""; // not a std::string, because this is also set after running out of memory
 
     bool Refuse(const char* why) { ++g_refused; g_refused_why = why; return false; }
 
@@ -262,7 +262,10 @@ void Hook_Crowd_ParallelFor(void* _this, int count, void* job)
         catch (...) { g_ours = Refuse("an error in this plugin"); }
         if (g_ours) ++g_shared_ticks;
         else if (g_refused >= kMostRefused && g_refused > g_shared_ticks)
-            feature.Fail("ARK's lists didn't look right " + std::to_string(g_refused) + " times, last reason: " + g_refused_why);
+        {
+            try { feature.Fail("ARK's lists didn't look right " + std::to_string(g_refused) + " times, last reason: " + g_refused_why); }
+            catch (...) {} // an exception that leaves a hook ends the server
+        }
     }
     if (!g_ours || round_no >= kRounds) return Crowd_ParallelFor_original(_this, count, job);
     if (round_no > 0) return; // everything has moved in the first round

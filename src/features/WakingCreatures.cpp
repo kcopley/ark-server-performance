@@ -79,7 +79,8 @@ namespace
 DECLARE_HOOK(Waking_WorldTick, void, void*, float);
 void Hook_Waking_WorldTick(void* settings, float seconds)
 {
-    if (WakingCreaturesFeature().On && !g_known && OnGameThread()) ReadArksLimit();
+    if (WakingCreaturesFeature().On && !g_known && OnGameThread())
+        try { ReadArksLimit(); } catch (...) {} // an exception that leaves a hook ends the server
     if (!WakingCreaturesFeature().On || !g_known || !OnGameThread()) return Waking_WorldTick_original(settings, seconds);
     // Changed by ARK, a mod or the console since the last tick: keep it, to put back later
     if (*g_limit != g_written && (*g_limit == 0.f || kBelievable.Allow(*g_limit)))

@@ -55,7 +55,7 @@ To update, stop the server and copy the new files over the old ones. You can kee
 
 ## Settings
 
-The settings are in `config.json`, with one block per feature. Change `Enabled` or a number there and restart. If a block, a line or the whole file is missing, the defaults are used. If the file can't be read, for example because of a missing comma, every feature stays off and the log says so. Capitals don't matter, and you can add comments with `//`. If AsaApi's list of ARK's functions can't be read, everything stays off as well, since the plugin has no way to tell if an ARK update removed something it needs.
+The settings are in `config.json`, with one block per feature. Change `Enabled` or a number there and restart. If a block, a line or the whole file is missing, the defaults are used. If the file can't be read, for example because of a missing comma, every feature stays off and the log says so. If a block or its `Enabled` is in there twice, that feature stays off. Capitals don't matter in the names of blocks and settings, and you can add comments with `//`. If AsaApi's list of ARK's functions can't be read, everything stays off as well, since the plugin has no way to tell if an ARK update removed something it needs.
 
 RCON commands, which last until the next restart:
 
@@ -81,12 +81,12 @@ Side effects:
 
 - **Gameplay:** None known.
 - **Stability:** While ARK sorts, this hides creatures in a list in ARK's memory, and then puts them back. It checks the list first and turns itself off if it doesn't look right.
-- **Other mods and plugins:** If a mod moves a creature that is in stasis, players can see it up to `SleepingEvery` ticks late. SleeperSort does the same, so only one of the two can run. If SleeperSort is loaded first, this stays off. If another plugin skips sorts (such as ServerPerformance with GridUpdate_Frames above 1), use only one of the two. There isn't much to gain from running both, and players could see a creature that just went into stasis in its old place.
+- **Other mods and plugins:** If a mod moves a creature that is in stasis, players can see it up to `SleepingEvery` ticks late. SleeperSort does the same, so only one of the two can run. Whichever loads first does the sorting, and the other one stays off. If another plugin skips sorts (such as ServerPerformance with GridUpdate_Frames above 1), use only one of the two. There isn't much to gain from running both, and players could see a creature that just went into stasis in its old place.
 - **Tested:** Sorting went from 30 ms to 2.7 ms per tick on Dragontopia, and from 10.3 ms to 1.5 ms on the Island.
 
 ### CrowdSharing
 
-When more than 256 creatures move in a tick, over a wide enough area (750 m corner to corner), ARK splits the map into areas and moves them on several CPU cores. Most creatures end up in a few areas near players. This splits them by crowd instead, so the cores share the work more evenly. It also starts above 128 creatures, so it helps with fewer players.
+When more than 256 creatures move in a tick, over a wide enough area (750 m corner to corner), ARK splits the map into areas and moves them on several CPU cores. Most creatures end up in a few areas near players. This splits them by crowd instead, so the cores share the work more evenly. It also starts above 128 creatures, so it helps with fewer players. The 750 m still applies, however, so it may do nothing while everyone is at one base.
 
 - `DistanceMeters`: Creatures closer together than this are in the same crowd, 40 to 1000. Default: 50.
 - `FromMoves`: Creatures are only moved on several cores when more than this many move in a tick, 32 to 256. ARK's own number is 256. Default: 128.
@@ -101,8 +101,8 @@ What I'd use for `FromMoves`:
 Side effects:
 
 - **Gameplay:** None known.
-- **Stability:** More creatures move at the same moment than in ARK's way. Creatures that move at the same moment are at least the set distance apart, seen from above, with their size and speed added. In my test, ARK's way had them as close as 32 m, so this keeps them farther apart. It uses more CPU time in total, about 9 to 17 ms per tick added up over the other cores when it had no limit. A FromMoves other than 256 changes that number in ARK's code while the server runs.
-- **Other mods and plugins:** ARK holds back most of what a move does to other creatures until all the moves are done, but not when two creatures bump into each other, so a mod's code can end up running on another core. ARK's way does this too above 256 moves. If a mod or plugin can't handle that, it's more likely to go wrong with a lower FromMoves.
+- **Stability:** More creatures move at the same moment than in ARK's way. Creatures that move at the same moment are at least the set distance apart, seen from above, with their size and speed added. ARK usually leaves more room than that, but not always. The closest I saw was 32 m. The size is only that of the creature itself, so if a mod lets you build far out from a very large one, use a higher DistanceMeters. It uses more CPU time in total, about 9 to 17 ms per tick added up over the other cores when it had no limit. A FromMoves other than 256 changes that number in ARK's code while the server runs.
+- **Other mods and plugins:** ARK holds back most of what a move does to other creatures until all the moves are done, but not when two creatures bump into each other, so a mod's code can end up running on another core. A creature that looks for others around it while it moves can also come up empty. ARK's way does both too above 256 moves. If a mod or plugin can't handle that, it's more likely to go wrong with a lower FromMoves.
 - **After an ARK update:** It only runs when ARK's code for this is exactly the version it was made for, so many updates will turn it off until the plugin is updated.
 - **Tested:** How long the main thread spends on moving creatures, on Dragontopia with 4 scripted players: 3.5 ms without this, 3.2 from 256 moves, 2.7 from 128 and 1.8 from 64. With 8 players it was 6.0 ms without this, 4.0 with 4 cores, 3.6 with 6 and 3.1-3.4 without a limit. FromMoves was 64 in that test.
 
@@ -118,7 +118,7 @@ Side effects:
 
 - **Gameplay:** None known.
 - **Stability:** Memory is freed over seconds instead of at once, or over about a minute on a busy server.
-- **Other mods and plugins:** None known.
+- **Other mods and plugins:** Use either this or ServerPerformance's SpreadDestroy_Ms, not both. They do the same work.
 - **Tested:** With SpreadSearch also on, the slowest tick in a clean-up went from about 190-410 ms to 40-87 ms on Dragontopia. In three hours on the Island it was 102-210 ms and once 396 ms, against 3.6-5.1 s with ARK's way. Clean-ups also came every 8 minutes instead of 12 in that run. SpreadSearch is off by default, so the search still runs in one tick. In another three hours on the Island, that took about 200 to 950 ms.
 
 ### SpreadSearch
@@ -130,7 +130,7 @@ Side effects:
 - **Gameplay:** Things could disappear, see Stability.
 - **Stability:** Unreal calls this setting experimental. An object still in use could be deleted. That can crash the server or make things disappear, and the loss could be saved. Keep backups, and turn this off first if you get crashes or things go missing.
 - **Other mods and plugins:** The risk is highest with mods and plugins that keep objects in a way Unreal doesn't know about.
-- **Tested:** 44 clean-ups in two long runs on the Island without a crash. On Dragontopia the slowest tick with a clean-up was 141 and 148 ms without it, and 73 and 87 ms with it.
+- **Tested:** 66 clean-ups in three long runs on the Island without a crash. On Dragontopia the slowest tick with a clean-up was 141 and 148 ms without it, and 73 and 87 ms with it.
 
 ### WakingCreatures
 
@@ -144,7 +144,7 @@ Side effects:
 - **Gameplay:** After a teleport, creatures wake up a little later, the nearest first. On Dragontopia half of those within 100 m were awake after 0.8-0.9 s instead of 0.7 s, and 90% after 1.0-2.7 s instead of about 1 s. That was before it could climb.
 - **Stability:** It sets stasis.UnstasisBudgetMs on every tick, so a change to that in the console only changes how far it can climb.
 - **Other mods and plugins:** A mod whose creatures are slow to wake makes the limit climb more often.
-- **Tested:** About half as many ticks over 100 ms after teleports on Dragontopia, no difference in ordinary play. In a short test with teleports on the Island, the longest ticks were 84 and 94 ms, against 294 and 634 ms with ARK's way.
+- **Tested:** About half as many ticks over 100 ms after teleports on Dragontopia, no difference in ordinary play. In a short test with teleports on the Island, the longest ticks were 84 and 94 ms, against 294 and 634 ms with ARK's way. That leaves out the first 3 seconds after each teleport, when single ticks could take over a second with ARK's way.
 
 ### MapPieceRemoval
 
@@ -179,7 +179,7 @@ Side effects:
 - **Gameplay:** None known.
 - **Stability:** Bodies are deleted sooner after they are removed. If ARK or a mod still uses one by then, a crash is more likely. It leaves the list to ARK with 40 or more active (moving) physics bodies, because ARK then also starts work on another core and there's no sign that it waits for that. There were none in the tests. It also leaves it to ARK while physics simulation is allowed (`-ForceAllowPhysicsSimulation`).
 - **Other mods and plugins:** None known.
-- **Tested:** With 8 scripted players, in short rounds on Dragontopia and three hours on the Island. On Dragontopia, emptying the list took 150-383 ms after teleports with ARK's way. In ordinary play it took 12-44 ms, and once 125 ms soon after teleports. With this it was at most 2.1 ms at a time. On the Island it was 5-14 ms with ARK's way, and at most 5.4 ms with this in the three hours, while the PC was also rendering. Teleports still make other long ticks. In ordinary play on Dragontopia, the average tick didn't change by more than could be measured (about 1 ms). The first time still takes long, because it empties everything that's already there: 79 ms for 92,000 bodies on the Island, just after the server started.
+- **Tested:** With 8 scripted players, in short rounds on Dragontopia and three hours on the Island. On Dragontopia, emptying the list took 150-383 ms after teleports with ARK's way. In ordinary play it took 12-44 ms, and once 125 ms soon after teleports. With this it was at most 2.1 ms at a time. On the Island it was 5-14 ms with ARK's way, and at most 5.4 ms with this in the three hours, while the PC was also rendering. Teleports still make other long ticks. In ordinary play on Dragontopia, the average tick didn't change by more than could be measured (about 1 ms). The first time still takes long, because it empties everything that's already there: 79 ms for 92,000 bodies on the Island, just after the server started. When a lot is removed at once, it can also empty the list a few times in the same tick.
 
 ### SpawnZones
 
@@ -198,7 +198,7 @@ A wild bee queen searches 120 m around her for a place for her hive, which is sl
 
 Side effects:
 
-- **Gameplay:** In dense forests, wild hives end up closer to where the queen appeared. If none of the parts within 40 m is suitable, she doesn't look farther. She gets no hive, and ARK removes queens without one. In the test as many queens got one as with ARK's way (60% against 54%).
+- **Gameplay:** In dense forests, wild hives end up closer to where the queen appeared. If none of the parts within 40 m is suitable, she doesn't look farther. She gets no hive, and ARK removes queens without one. In the test about as many queens got one as with ARK's way (60% against 54%), but that was only a few minutes of queens.
 - **Stability:** None known.
 - **Other mods and plugins:** Also applies to modded queens whose class name starts with Bee_Queen_Character_BP.
 - **Tested:** A search went from about 9 ms to 3.7 ms on average on Dragontopia, and from 35 ms to 21 ms at worst.
@@ -226,7 +226,7 @@ Side effects:
 
 - **Gameplay:** Creatures and structures near a player can wake up a few ticks later.
 - **Stability:** None known.
-- **Other mods and plugins:** None known.
+- **Other mods and plugins:** It sets ARK's number every tick, so a later change by another plugin is overwritten.
 - **Tested:** About 0.7 ms less work on the Island with 6 players, too little to see in the tick. It should matter more with many players. Never measured alone on Dragontopia.
 
 ### SkipIdleUpdates
@@ -237,7 +237,7 @@ Side effects:
 
 - **Gameplay:** With many players, creatures move in bigger jumps and more of them are falling. With 26 players, 95% of the pauses between two steps were under about 1.9 s instead of 1.25 s, and 39-101 creatures were falling at a time instead of 20-63.
 - **Stability:** None known.
-- **Other mods and plugins:** None known.
+- **Other mods and plugins:** Mods or plugins that change how creatures think or find their way may depend on the updates this skips.
 - **Tested:** On the Island, ticks were 44% shorter with 26 players (141 ms to 78 ms) and about 2 ms shorter with 6. Not compared on Dragontopia, where ARK already has it on.
 
 ## What isn't tested

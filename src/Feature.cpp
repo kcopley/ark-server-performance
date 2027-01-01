@@ -1,6 +1,7 @@
 #include "Feature.h"
 
 #include <atomic>
+#include <string_view>
 
 namespace
 {
@@ -56,13 +57,23 @@ GameNames::List Feature::AllNames()
 
 bool Feature::TakeClaim(std::string& other)
 {
-    char owner[128] = "";
-    if (GetEnvironmentVariableA(Claim, owner, sizeof(owner)) != 0 && std::string(owner) != PROJECT_NAME)
+    // A server started from the last one's process (a restart script, for example) inherits its environment variables. So the
+    // process is in there too. Without one it's from an older version, and then it counts
+    constexpr std::string_view between = " in process ";
+    const std::string process = std::to_string(GetCurrentProcessId());
+    char text[128] = "";
+    if (GetEnvironmentVariableA(Claim, text, sizeof(text)) != 0)
     {
-        other = owner;
-        return false;
+        const std::string owner = text;
+        const std::size_t at = owner.find(between);
+        const bool inherited = at != std::string::npos && owner.substr(at + between.size()) != process;
+        if (!inherited && owner.substr(0, at) != PROJECT_NAME)
+        {
+            other = owner.substr(0, at);
+            return false;
+        }
     }
-    m_claimed = SetEnvironmentVariableA(Claim, PROJECT_NAME) != 0;
+    m_claimed = SetEnvironmentVariableA(Claim, (PROJECT_NAME + std::string(between) + process).c_str()) != 0;
     return true;
 }
 
@@ -121,8 +132,12 @@ void Feature::Stop()
 void Feature::Fail(const std::string& why)
 {
     SetOn(false);
-    WhyOff = why;
-    Log::GetLog()->error("{} turned itself off: {}", Name, why);
+    try
+    {
+        WhyOff = why;
+        Log::GetLog()->error("{} turned itself off: {}", Name, why);
+    }
+    catch (...) {} // out of memory. It's off, and that's what counts
 }
 
 std::string Feature::State() const { return On ? "on" : WhyOff.empty() ? "off" : "off (" + WhyOff + ")"; }

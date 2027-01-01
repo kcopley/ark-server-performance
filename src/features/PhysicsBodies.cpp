@@ -33,6 +33,7 @@ namespace
     constexpr int kEmptyList = 0x68 / 8;      // in the solver's virtual functions: empties the list if it's time
     constexpr int kEvolution = 0xb68, kParticles = 0x2c8, kActive = 0x698; // from the solver to how many bodies are active
     constexpr int kTaskFrom = 40;             // ARK's own number, p.Chaos.GlobalSmallBatchSize
+    constexpr int kTask = 0x470, kTaskDone = 0xb8; // in the evolution: ARK's last task for the list. In the task: whether it's done
     constexpr double kArksSeconds = 60.0;
     constexpr const char* kSimulation = "Global.GPrimal_IsPhysicsSimulationAllowed";
 
@@ -62,11 +63,19 @@ namespace
 
     int ActiveBodies(const void* solver) { return ReadAt<int>(ReadAt<const void*>(ReadAt<const void*>(solver, kEvolution), kParticles), kActive); }
 
+    // With many active bodies ARK gives part of this work to another thread and doesn't wait for it. Bodies can have become
+    // fewer since then, so the task has to be looked at too. ARK keeps it until the next one, so it can be read safely
+    bool TaskIsRunning(const void* solver)
+    {
+        const void* task = ReadAt<const void*>(ReadAt<const void*>(solver, kEvolution), kTask);
+        return task && !ReadAt<volatile unsigned char>(task, kTaskDone);
+    }
+
     // Whether to empty the list at this removal
     bool IsTime(const void* solver)
     {
         if (ReadAt<int>(solver, kWaiting) < g_from) return false;
-        if (*g_simulation || ActiveBodies(solver) >= kTaskFrom) { ++g_left; return false; }
+        if (*g_simulation || ActiveBodies(solver) >= kTaskFrom || TaskIsRunning(solver)) { ++g_left; return false; }
         if (!g_last_time) g_last_time = FindLastTime(solver);
         if (g_last_time) return true;
         try { PhysicsBodiesFeature().Fail("ARK's code for deleting bodies looks different"); }

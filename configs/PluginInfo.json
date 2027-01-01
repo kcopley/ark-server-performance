@@ -1,7 +1,7 @@
 {
     "FullName": "ArkServerPerformance",
     "Description": "Shorter server ticks and fewer hitches. Every feature can be turned off in config.json",
-    "Version": 0.31,
+    "Version": 0.32,
     "MinApiVersion": 2.11,
     "Dependencies": [],
     "PreventUnloading": true

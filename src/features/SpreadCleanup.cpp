@@ -96,7 +96,7 @@ void Hook_Cleanup_Purge(bool use_limit, double seconds)
     {
         if (g_delete_whole)
         {
-            if (!SearchPending()) seconds = kNoLimit;
+            try { if (!SearchPending()) seconds = kNoLimit; } catch (...) {} // an exception that leaves a hook ends the server
         }
         else if (g_spreading || SpreadDeletingFeature().On) seconds = (std::min)(seconds, BudgetNow() / 1000.0);
     }

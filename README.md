@@ -161,14 +161,14 @@ Side effects:
 
 ### BackgroundLoading
 
-ARK freezes the server while it loads a new piece of the map. This loads the piece in the background, unless a player is within 150 m of it. If a player gets that close while it's still loading, the server waits for the rest. It also waits if something has been loading for 30 seconds without a break, since ARK doesn't start its regular clean-ups while anything is loading.
+ARK freezes the server while it loads a new piece of the map. This loads the piece in the background, unless a player is within 150 m of it. That goes for both their body and what they're looking from, for example while controlling something from afar. If a player gets that close while it's still loading, the server waits for the rest. It also waits if something has been loading for 30 seconds without a break, since ARK doesn't start its regular clean-ups while anything is loading.
 
 Side effects:
 
 - **Gameplay:** A piece can arrive a few ticks later. A creature or vehicle more than 150 m from every player could get there before the ground does, or wake up there before the ground is loaded. It could fall through the map.
 - **Stability:** None known.
 - **Other mods and plugins:** None known.
-- **Tested:** With Sorting on, ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. In about 420 test teleports, some with this off, there was no ground under the player 4 times. At least one of those was with ARK's way. Only the ground was checked, because the scripted players can't fall. I also checked about 30,000 creatures as they woke up, half of them with this off, and it made no difference to how many fell or disappeared.
+- **Tested:** With Sorting on, ticks over 50 ms went from 0.3-0.5% to 0.1-0.2% on Dragontopia. In about 420 test teleports, some with this off, there was no ground under the player 4 times. At least one of those was with ARK's way. Only the ground was checked, because the scripted players can't fall. I also checked about 30,000 creatures as they woke up, half of them with this off, and it made no difference to how many fell or disappeared. With players controlling something over 1.5 km from their body, the ground came late in 8 of 2,202 moves with this on and 11 of 2,896 with ARK's way. Before v0.3.2 it was 6 of 520.
 
 ### PhysicsBodies
 

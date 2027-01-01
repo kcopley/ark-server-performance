@@ -12,14 +12,14 @@ Disclosure: I do use Claude Code in my development.
 
 Dragontopia, new world without player bases, 8 scripted players, Ryzen 7 8745HS:
 
-| | ARK | With the features that were on by default in v0.1 |
+| | ARK | With the default settings of v0.3.1 |
 |---|---|---|
-| Average tick | 62 ms | 28 ms |
-| Ticks over 33.3 ms | 99.9% | 9.8% |
-| Ticks over 50 ms | 97% | 0.5% |
-| Ticks over 100 ms | 1.3% | 0.1% |
+| Average tick | 66 ms | 28 ms |
+| Ticks over 33.3 ms | 99.9% | 9.5% |
+| Ticks over 50 ms | 99.8% | 0.5% |
+| Ticks over 100 ms | 1.8% | 0.1% |
 
-At 30 ticks per second, a tick has 33.3 ms. Most of the gain is from Sorting, and it's larger on maps with more creatures. On a test copy of a played-in Island world, the average tick went from 45 to 33 ms and ticks over 33.3 ms from 99.9% to 37%. No clean-up ran during that test.
+At 30 ticks per second, a tick has 33.3 ms. Most of the gain is from Sorting, and it's larger on maps with more creatures. On a test copy of a played-in Island world, the average tick went from 42 to 31 ms and ticks over 33.3 ms from 99.9% to 19%. No clean-up ran during that test. With the server limited to 4 cores, it was 59 to 26 ms on Dragontopia and 41 to 31 ms on the Island.
 
 How this was measured, and which ARK functions take the time: [docs/server-profiling.md](docs/server-profiling.md).
 

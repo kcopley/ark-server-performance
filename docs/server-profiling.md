@@ -14,17 +14,19 @@ Disclosure: I do use Claude Code in my development.
 
 The game thread is what holds the server back. My server is capped at 30 ticks per second, so each tick has 33.3 ms before it falls behind.
 
-With 8 scripted players, two rounds of about a minute each way:
+With 8 scripted players and v0.3.1 of the plugin, four rounds of about a minute each way:
 
 | | Dragontopia, ARK | Dragontopia, plugin | Island, ARK | Island, plugin |
 |---|---|---|---|---|
-| Average tick | 62 ms | 28 ms | 45 ms | 33 ms |
-| Ticks over 33.3 ms | 99.9% | 9.8% | 99.9% | 37% |
-| Ticks over 50 ms | 97% | 0.5% | 17% | 2.1% |
-| Ticks over 100 ms | 1.3% | 0.1% | none | none |
+| Average tick | 66 ms | 28 ms | 42 ms | 31 ms |
+| Ticks over 33.3 ms | 99.9% | 9.5% | 99.9% | 19% |
+| Ticks over 50 ms | 99.8% | 0.5% | 9.3% | 0.2% |
+| Ticks over 100 ms | 1.8% | 0.1% | none | none |
+| Longest tick | 430 ms | 183 ms | 77 ms | 60 ms |
+| Average tick on 4 cores, two rounds | 59 ms | 26 ms | 41 ms | 31 ms |
 
 - **Dragontopia:** a new world with about 83,000 creatures, no bases and no mods.
-- **Island:** a copy of a world people had played in, with about 31,000 creatures and 12 mods. No garbage collection ran in these rounds, so its long tick isn't in the table (see finding 4). The plugin's waking limit (finding 6) wasn't active yet, and nobody teleported.
+- **Island:** a copy of a world people had played in, with about 31,000 creatures and 12 mods. No garbage collection ran in these rounds, so its long tick isn't in the table (see finding 4). Nobody teleported. With the plugin its average tick is longer than Dragontopia's. About 870 creatures were updated per tick there, against 180 on Dragontopia, where ARK lets idle creatures skip updates.
 
 If I could only point at a few things, it would be these. The first three shorten the average tick, and the others mostly get rid of the long ones:
 
@@ -44,17 +46,17 @@ This is the average time on the game thread per tick, in ms, from the same round
 
 | | Dragontopia, ARK | Dragontopia, plugin | Island, ARK | Island, plugin |
 |---|---|---|---|---|
-| `UNetDriver::ServerReplicateActors` | 32.0 | 4.7 | 14.5 | 5.9 |
-| Creature moves: their queue, and waiting for other cores | 5.1 | 2.8 | 7.8 | 3.3 |
-| `ABasePrimalWorldSettings::DuringPhysxTick` (what is near a player) | 2.7 | 2.4 | 1.6 | 1.7 |
-| `UWorld::Tick`, apart from everything else timed | 1.9 | 2.1 | 1.6 | 1.7 |
+| `UNetDriver::ServerReplicateActors` | 33.2 | 6.1 | 17.2 | 8.2 |
+| Creature moves: their queue, and waiting for other cores | 8.9 | 3.9 | 6.3 | 3.4 |
+| `ABasePrimalWorldSettings::DuringPhysxTick` (what is near a player) | 2.1 | 2.3 | 1.6 | 1.6 |
+| `UWorld::Tick`, apart from everything else timed | 2.0 | 1.9 | 1.6 | 1.8 |
 | `UWorld::RemoveFromWorld` | 1.7 | under 0.1 | 0 | 0 |
-| `FTimerManager::Tick` (includes the shield in finding 8) | 1.6 | 0.2 | under 0.5 | under 0.5 |
-| `FTickTaskManager::RunTickGroup` | 1.2 | 1.1 | 0.9 | 0.9 |
-| `UWorldPartitionSubsystem::UpdateStreamingStateInternal` | 0.9 | 0.9 | under 0.5 | under 0.5 |
-| `APrimalCharacter::Tick` | 0.7 | 0.6 | 1.9 | 1.9 |
-| `USkeletalMeshComponent::CompleteParallelAnimationEvaluation` | 0.7 | 0.8 | 2.2 | 2.3 |
-| Everything else, more than 200 items | about 14 | about 12 | about 14 | about 15 |
+| `FTimerManager::Tick` (includes the shield in finding 8) | 1.5 | 0.2 | 0.2 | 0.2 |
+| `FTickTaskManager::RunTickGroup` | 1.3 | 1.3 | 1.0 | 1.1 |
+| `UWorldPartitionSubsystem::UpdateStreamingStateInternal` | 0.7 | 0.5 | under 0.1 | under 0.1 |
+| `APrimalCharacter::Tick` | 0.6 | 0.4 | 1.7 | 1.7 |
+| `USkeletalMeshComponent::CompleteParallelAnimationEvaluation` | 0.8 | 0.4 | 0.9 | 0.9 |
+| Everything else, about 200 items | about 13 | about 11 | about 12 | about 12 |
 
 ## Findings
 
@@ -180,9 +182,9 @@ A tick is the length of the engine's tick function, without the wait for the nex
 
 **Load.** I don't have a server full of people to test on, so I scripted some. They gather, craft, build, fight, ride, breed, tame and die in a fixed order, each in its own place. Except in the Island teleport test, each one also has one of Unreal's simulated clients, so the server has to do the work of sending to it.
 
-**Comparing.** I can turn each change on and off while the server runs. The two main tables come from one session per map, in the order on, off, off, on, for about a minute each. The world keeps changing during a session, so the average tick can be a few ms different for the same setting. The times of single functions are much steadier.
+**Comparing.** I can turn each change on and off while the server runs. The two main tables come from one session per map, in the order on, off, off, on, twice, for about a minute each. The world keeps changing during a session, so the average tick can be a few ms different for the same setting. The times of single functions are much steadier.
 
-Some of the findings are weaker than the main tables. The garbage collection numbers compare separate runs, and I measured the two waking settings on Dragontopia one after the other. Most of findings 3 to 8 were measured with an earlier plugin of mine that has the same changes.
+Some of the findings are weaker than the main tables. The garbage collection numbers compare separate runs, and I measured the two waking settings on Dragontopia one after the other. Most of findings 3 to 8 were measured with an earlier plugin of mine that has the same changes. Before v0.3.1 all simulated clients also followed the same player. In the main tables each one follows its own.
 
 **What the functions do.** I worked this out from their names, their arguments, the calls they make, and reading the compiled server program. I could have some of the details wrong, but the timings don't depend on them.
 

@@ -51,6 +51,8 @@ Don't load, unload or replace it while the server is running. It can crash.
 
 It hooks functions that run on every tick, so you'll see `ArkServerPerformance.dll` in the call stack of nearly every crash, even if it had nothing to do with it. If you want to be sure, turn features off in `config.json` or take the plugin out, and see if it still crashes.
 
+Coming from SleeperSort: Stop the server, delete the `SleeperSort` folder from `ArkApi\Plugins`, and copy the `ArkServerPerformance` folder in. If you changed `SleepingEvery`, set the same number under `Sorting` in the new `config.json`. The command is `arkperf sorting` now.
+
 To update, stop the server and copy the new files over the old ones. You can keep your own `config.json`. New features then use their defaults, so PhysicsBodies is on. Up to v0.3, `FromMoves` under `CrowdSharing` was 64 in that file. The default is 128 now, so I'd change yours too if you have creature mods, or a lot of mods in general. If you update from 0.1, set `Enabled` under `SpreadSearch` to false. It was on by default in 0.1.
 
 ## Settings
